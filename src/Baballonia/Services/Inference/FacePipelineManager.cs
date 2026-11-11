@@ -62,12 +62,15 @@ public class FacePipelineManager
 
     public void LoadFilter()
     {
-        var enabled = _localSettings.ReadSetting<bool>("AppSettings_OneEuroEnabled");
-        var cutoff = _localSettings.ReadSetting<float>("AppSettings_OneEuroMinFreqCutoff");
-        var speedCutoff = _localSettings.ReadSetting<float>("AppSettings_OneEuroSpeedCutoff");
+        var enabled = _localSettings.ReadSetting("AppSettings_OneEuroEnabled", true);
+        var cutoff = _localSettings.ReadSetting("AppSettings_OneEuroMinFreqCutoff", 0.5f);
+        var speedCutoff = _localSettings.ReadSetting("AppSettings_OneEuroSpeedCutoff", 3f);
 
         if (!enabled)
+        {
+            _pipeline.Filter = null;
             return;
+        }
 
         var faceArray = new float[Utils.FaceRawExpressions];
         var faceFilter = new OneEuroFilter(
