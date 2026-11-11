@@ -341,7 +341,13 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
 
         void UpdateBitmap(Mat image)
         {
-            var expectedFormat = image.Channels() == 3 ? PixelFormats.Bgr24 : PixelFormats.Gray8;
+            var expectedFormat = image.Channels() switch
+            {
+                1 => PixelFormats.Gray8,
+                3 => PixelFormats.Bgr24,
+                4 => PixelFormats.Bgra8888,
+                _ => throw new NotSupportedException($"Unsupported preview channel count: {image.Channels()}")
+            };
             if (_bitmap is null ||
                 _bitmap.PixelSize.Width != image.Width ||
                 _bitmap.PixelSize.Height != image.Height ||

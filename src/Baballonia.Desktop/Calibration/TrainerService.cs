@@ -144,16 +144,27 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
                 "Starting trainer in {Workspace} with {Threads} CPU threads",
                 workspacePath, threadCount);
 
-            _trainerProcess = new Process
+            var process = new Process
             {
                 StartInfo = startInfo,
                 EnableRaisingEvents = true,
             };
-            _trainerProcess.OutputDataReceived += NewLineEventHandler;
+            process.OutputDataReceived += NewLineEventHandler;
+
+            try
+            {
+                process.Start();
+                process.BeginOutputReadLine();
+            }
+            catch
+            {
+                process.Dispose();
+                throw;
+            }
+
             // Keep the reference until WaitAsync has read ExitCode; clearing it
             // from the Exited event would make a fast failure look like success.
-            _trainerProcess.Start();
-            _trainerProcess.BeginOutputReadLine();
+            _trainerProcess = process;
         }
     }
 

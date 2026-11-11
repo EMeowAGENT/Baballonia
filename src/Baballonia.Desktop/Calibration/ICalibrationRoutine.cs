@@ -80,7 +80,15 @@ public abstract class PositionalAwareCaptureStep(string name, uint flags, TimeSp
             return;
 
         var images = frame.image.Split();
-        PositionalBinCollector.AddFrame(images[1], images[0]);
+        try
+        {
+            PositionalBinCollector.AddFrame(images[1], images[0]);
+        }
+        finally
+        {
+            foreach (var image in images)
+                image.Dispose();
+        }
     }
 
     protected void StartCollecting()

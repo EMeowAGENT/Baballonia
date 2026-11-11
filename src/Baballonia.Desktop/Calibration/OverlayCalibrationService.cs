@@ -35,26 +35,26 @@ public class OverlayTrainerService(
             return (false, "Cannot start Overlay");
         }
 
-        overlayProgram.Start();
-
-        await Task.Delay(TimeSpan.FromSeconds(0.25));
-
-        var overlayLogger = new OverlayLogger(logger);
-
-        var sfactory = new SocketFactory();
-        var sock = sfactory.CreateServer("127.0.0.1", 2425);
-        overlayLogger.Info("Accepted connection");
-
-        var tcp = new EventDrivenTcpClient(sock);
-        var client = new EventDrivenJsonClient(tcp);
-
-        var messageDispatcher = new OverlayMessageDispatcher(overlayLogger, client);
-
-        if (!Directory.Exists(Utils.ModelDataDirectory)) Directory.CreateDirectory(Utils.ModelDataDirectory);
-        if (!Directory.Exists(Utils.ModelsDirectory)) Directory.CreateDirectory(Utils.ModelsDirectory);
-
         try
         {
+            overlayProgram.Start();
+
+            await Task.Delay(TimeSpan.FromSeconds(0.25));
+
+            var overlayLogger = new OverlayLogger(logger);
+
+            var sfactory = new SocketFactory();
+            var sock = sfactory.CreateServer("127.0.0.1", 2425);
+            overlayLogger.Info("Accepted connection");
+
+            var tcp = new EventDrivenTcpClient(sock);
+            var client = new EventDrivenJsonClient(tcp);
+
+            var messageDispatcher = new OverlayMessageDispatcher(overlayLogger, client);
+
+            if (!Directory.Exists(Utils.ModelDataDirectory)) Directory.CreateDirectory(Utils.ModelDataDirectory);
+            if (!Directory.Exists(Utils.ModelsDirectory)) Directory.CreateDirectory(Utils.ModelsDirectory);
+
             var steps = routine switch
             {
                 CalibrationRoutine.Routines.BasicCalibration => eyeCalibration.BasicAllCalibration(),
@@ -104,8 +104,8 @@ public class OverlayTrainerService(
         }
         catch
         {
-            // Validation failures and trainer errors are normal user-facing
-            // outcomes now; never leave the overlay process running.
+            // Validation failures, trainer errors and port conflicts are normal
+            // user-facing outcomes now; never leave the overlay process running.
             overlayProgram.Dispose();
             throw;
         }
