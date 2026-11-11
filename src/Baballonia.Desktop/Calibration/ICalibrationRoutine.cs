@@ -372,14 +372,36 @@ public class CommandDispatchStep(string name) : ICalibrationStep
     }
 }
 
-public class TrainerCalibrationStep(ITrainerService overlayTrainer, ProcessingLoopService processingLoop) : ICalibrationStep
+public class TrainerCalibrationStep(
+    ITrainerService overlayTrainer,
+    ProcessingLoopService processingLoop,
+    TrainerOptions? options = null) : ICalibrationStep
 {
     public string Name => "trainer";
 
     public async Task ExecuteAsync(OverlayMessageDispatcher dispatcher, CancellationToken ct)
     {
-        dispatcher.Dispatch(new RunVariableLenghtRoutinePacket(Name, TimeSpan.FromSeconds(120)));
-        var onProgressHandler = (TrainerProgressReportPacket packet) => { dispatcher.Dispatch(packet); };
+        var trainerOptions = options ?? new TrainerOptions();
+        dispatcher.Dispatch(new RunVariableLenghtRoutinePacket(Name, TimeSpan.FromSeconds(180)));
+
+        // The trainer already throttles its own output, but keep a small
+        // interval here as well so a slow socket or a fast training step cannot
+        // flood the overlay.
+        var lastDispatch = Stopwatch.StartNew();
+        var progressEvery = Math.Max(1, trainerOptions.ProgressEvery);
+        var onProgressHandler = (TrainerProgressReportPacket packet) =>
+        {
+            if (packet.ProgressName == "Batch")
+            {
+                if (packet.CurrentProgress % progressEvery != 0)
+                    return;
+                if (lastDispatch.ElapsedMilliseconds < 100)
+                    return;
+            }
+
+            lastDispatch.Restart();
+            dispatcher.Dispatch(packet);
+        };
         overlayTrainer.OnProgress += onProgressHandler;
 
         // Training is CPU-bound. Keep the live face/eye pipelines and the
@@ -389,7 +411,8 @@ public class TrainerCalibrationStep(ITrainerService overlayTrainer, ProcessingLo
         try
         {
             overlayTrainer.RunTraining(Path.Combine(Utils.ModelDataDirectory, "user_cal.bin"),
-                Path.Combine(Utils.ModelDataDirectory, "tuned_temporal_eye_tracking_latest.onnx"));
+                Path.Combine(Utils.ModelDataDirectory, "tuned_temporal_eye_tracking_latest.onnx"),
+                trainerOptions);
             await overlayTrainer.WaitAsync();
         }
         finally
@@ -425,7 +448,15 @@ public class MergeBinsStep(params string[] binNames) : ICalibrationStep
     private static void MergeBins(string result, params string[] inputs)
     {
         var resultPath = Path.Combine(Utils.ModelDataDirectory, result);
-        var inputPaths = inputs.Select(i => Path.Combine(Utils.ModelDataDirectory, i)).ToArray();
+        var inputPaths = inputs
+            .Select(i => Path.Combine(Utils.ModelDataDirectory, i))
+            .Where(File.Exists)
+            .ToArray();
+
+        if (inputPaths.Length == 0)
+            throw new FileNotFoundException(
+                $"No capture files found to merge into {result}: {string.Join(", ", inputs)}");
+
         CaptureBin.IO.CaptureBin.Concatenate(resultPath, inputPaths);
     }
 }
@@ -440,6 +471,11 @@ public class EyeCalibration(
     ILocalSettingsService localSettings,
     ILogger<AffineGazeCalibrationStep> affineLogger)
 {
+    private const string EyelidEnhancerSetting = "EyeHome_EyelidEnhancerType";
+
+    private static readonly TimeSpan ShortTutorial = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BlinkTutorial = TimeSpan.FromSeconds(4);
+
     /// <summary>
     /// Set by the active calibration routine. False means the affine path was
     /// used and no new ONNX model should be moved into the model directory.
@@ -449,100 +485,113 @@ public class EyeCalibration(
     private bool UseAffineGazeCalibration =>
         localSettings.ReadSetting("AppSettings_UseAffineGazeCalibration", true);
 
+    private bool IsPfldEnabled()
+    {
+        var enhancerType = localSettings.ReadSetting<string>(EyelidEnhancerSetting, "pfld") ?? "pfld";
+        // EyePipelineManager treats anything except an explicit "disabled" as
+        // PFLD (unknown values fall back to PFLD), so mirror that here.
+        return !string.Equals(enhancerType, "disabled", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private TrainerOptions CreateTrainerOptions(params string[] parts) => new()
+    {
+        Parts = parts,
+        Epochs = 12,
+        MinSteps = 400,
+        WarmStart = true,
+        ProgressEvery = 25,
+    };
+
+    private BaseEyeCaptureStep CreateBlinkCapture() =>
+        eyeCaptureStepFactory.Create("blink",
+            CaptureFlags.FLAG_GOOD_DATA |
+            CaptureFlags.FLAG_IN_MOVEMENT |
+            CaptureFlags.FLAG_VERSION_BIT1 |
+            CaptureFlags.FLAG_ROUTINE_BIT1,
+            TimeSpan.FromSeconds(15),
+            lid: 0
+        );
+
     public IEnumerable<ICalibrationStep> BasicAllCalibration()
     {
         LastCalibrationTrainedModel = true;
+        var pfldEnabled = IsPfldEnabled();
         List<ICalibrationStep> steps =
         [
-            new BaseTutorialStep("gazetutorial"),
-            new GazeCaptureStep(eyePipelineEventBus),
-            new BaseTutorialStep("blinktutorial", TimeSpan.FromSeconds(10)),
-            eyeCaptureStepFactory.Create("blink",
-                CaptureFlags.FLAG_GOOD_DATA |
-                CaptureFlags.FLAG_IN_MOVEMENT |
-                CaptureFlags.FLAG_VERSION_BIT1,
-                TimeSpan.FromSeconds(20), lid: 0
-            ),
-
-            // new BaseTutorialStep("widentutorial", TimeSpan.FromSeconds(10)),
-            // eyeCaptureStepFactory.Create("widen",
-            //     CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_VERSION_BIT1, TimeSpan.FromSeconds(20), widen: 1, lid: 1),
-            // 
-            // new BaseTutorialStep("squinttutorial", TimeSpan.FromSeconds(10)),
-            // eyeCaptureStepFactory.Create("squint",
-            //     CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_VERSION_BIT1, TimeSpan.FromSeconds(20), squint: 1, lid: 1),
-            // 
-            // new BaseTutorialStep("browtutorial", TimeSpan.FromSeconds(10)),
-            // eyeCaptureStepFactory.Create("brow",
-            //     CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_VERSION_BIT1, TimeSpan.FromSeconds(20), browAngry: 1, lid: 1),
-            // steps.Add(new BaseTutorialStep("covergencetutorial"));
-            // steps.Add(_eyeCaptureStepFactory.Create("covergence",
-            //     CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_WHATEVER_NOT_IMPLEMENTED));
-
-            // new MergeBinsStep("gaze.bin", "blink.bin", "widen.bin", "squint.bin", "brow.bin"),
-            new MergeBinsStep("gaze.bin", "blink.bin"),
-            new TrainerCalibrationStep(trainer, processingLoop),
-            new CommandDispatchStep("close")
-
+            new BaseTutorialStep("gazetutorialshort", ShortTutorial),
+            new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(45)),
+            new ValidateGazeCaptureStep(),
         ];
 
+        if (pfldEnabled)
+        {
+            // PFLD owns the eyelid channels at runtime, so blink samples would
+            // only spend capture time and produce an unused blink submodel.
+            steps.Add(new MergeBinsStep("gaze.bin"));
+            steps.Add(new TrainerCalibrationStep(trainer, processingLoop,
+                CreateTrainerOptions("gaze")));
+        }
+        else
+        {
+            steps.Add(new BaseTutorialStep("blinktutorial", BlinkTutorial));
+            steps.Add(CreateBlinkCapture());
+            steps.Add(new MergeBinsStep("gaze.bin", "blink.bin"));
+            steps.Add(new TrainerCalibrationStep(trainer, processingLoop,
+                CreateTrainerOptions("gaze", "blink")));
+        }
+
+        steps.Add(new CommandDispatchStep("close"));
         return steps;
     }
 
     public IEnumerable<ICalibrationStep> BasicAllCalibrationQuick()
     {
         LastCalibrationTrainedModel = true;
+        var pfldEnabled = IsPfldEnabled();
         List<ICalibrationStep> steps =
         [
-            new BaseTutorialStep("gazetutorialshort", TimeSpan.FromSeconds(5)),
-            new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(10)),
-            new BaseTutorialStep("blinktutorial", TimeSpan.FromSeconds(4)),
-            eyeCaptureStepFactory.Create("blink",
-                CaptureFlags.FLAG_GOOD_DATA |
-                CaptureFlags.FLAG_IN_MOVEMENT |
-                CaptureFlags.FLAG_VERSION_BIT1 |
-                CaptureFlags.FLAG_ROUTINE_BIT1,
-                TimeSpan.FromSeconds(20)
-            ),
-
-            //new BaseTutorialStep("widentutorial", TimeSpan.FromSeconds(4)),
-            //eyeCaptureStepFactory.Create("widen",
-            //    CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_VERSION_BIT1, TimeSpan.FromSeconds(20)),
-            //
-            //new BaseTutorialStep("squinttutorial", TimeSpan.FromSeconds(4)),
-            //eyeCaptureStepFactory.Create("squint",
-            //    CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_VERSION_BIT1, TimeSpan.FromSeconds(20)),
-            //
-            //new BaseTutorialStep("browtutorial", TimeSpan.FromSeconds(4)),
-            //eyeCaptureStepFactory.Create("brow",
-            //    CaptureFlags.FLAG_GOOD_DATA | CaptureFlags.FLAG_VERSION_BIT1, TimeSpan.FromSeconds(20)),
-
-            //new MergeBinsStep("gaze.bin", "blink.bin", "widen.bin", "squint.bin", "brow.bin"),
-            new MergeBinsStep("gaze.bin", "blink.bin"),
-            new TrainerCalibrationStep(trainer, processingLoop),
-            new CommandDispatchStep("close")
-
+            new BaseTutorialStep("gazetutorialshort", ShortTutorial),
+            new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(20)),
+            new ValidateGazeCaptureStep(),
         ];
 
+        if (pfldEnabled)
+        {
+            steps.Add(new MergeBinsStep("gaze.bin"));
+            steps.Add(new TrainerCalibrationStep(trainer, processingLoop,
+                CreateTrainerOptions("gaze")));
+        }
+        else
+        {
+            steps.Add(new BaseTutorialStep("blinktutorial", BlinkTutorial));
+            steps.Add(CreateBlinkCapture());
+            steps.Add(new MergeBinsStep("gaze.bin", "blink.bin"));
+            steps.Add(new TrainerCalibrationStep(trainer, processingLoop,
+                CreateTrainerOptions("gaze", "blink")));
+        }
+
+        steps.Add(new CommandDispatchStep("close"));
         return steps;
     }
 
     public IEnumerable<ICalibrationStep> GazeCalibration()
     {
         var gazeStep = new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(30));
-        var trainerStep = new TrainerCalibrationStep(trainer, processingLoop);
-        var mergeInputs = File.Exists(Path.Combine(Utils.ModelDataDirectory, "blink.bin"))
-            ? new[] { "gaze.bin", "blink.bin" }
-            : new[] { "gaze.bin" };
+        var trainerStep = new TrainerCalibrationStep(
+            trainer, processingLoop, CreateTrainerOptions("gaze"));
 
         if (!UseAffineGazeCalibration)
         {
             LastCalibrationTrainedModel = true;
             return
             [
-                new BaseTutorialStep("gazetutorialshort", TimeSpan.FromSeconds(5)),
+                new BaseTutorialStep("gazetutorialshort", ShortTutorial),
                 gazeStep,
-                new MergeBinsStep(mergeInputs),
+                new ValidateGazeCaptureStep(),
+
+                // Gaze-only calibration must not mix blink frames into the gaze
+                // model; the trainer reuses a cached blink submodel for export.
+                new MergeBinsStep("gaze.bin"),
                 trainerStep,
                 new CommandDispatchStep("close")
             ];
@@ -551,9 +600,10 @@ public class EyeCalibration(
         LastCalibrationTrainedModel = false;
         return
         [
-            new BaseTutorialStep("gazetutorialshort", TimeSpan.FromSeconds(5)),
+            new BaseTutorialStep("gazetutorialshort", ShortTutorial),
             gazeStep,
-            new MergeBinsStep(mergeInputs),
+            new ValidateGazeCaptureStep(),
+            new MergeBinsStep("gaze.bin"),
             new AffineGazeCalibrationStep(
                 gazeStep.GetSamples,
                 () => eyePipelineManager.CurrentEyeModelHash,
@@ -570,19 +620,15 @@ public class EyeCalibration(
         LastCalibrationTrainedModel = true;
         List<ICalibrationStep> steps =
         [
-            new BaseTutorialStep("blinktutorial", TimeSpan.FromSeconds(4)),
-            eyeCaptureStepFactory.Create("blink",
-                CaptureFlags.FLAG_GOOD_DATA |
-                CaptureFlags.FLAG_IN_MOVEMENT |
-                CaptureFlags.FLAG_VERSION_BIT1 |
-                CaptureFlags.FLAG_ROUTINE_BIT1,
-                TimeSpan.FromSeconds(20)
-            ),
+            new BaseTutorialStep("blinktutorial", BlinkTutorial),
+            CreateBlinkCapture(),
 
+            // Open-eye frames from gaze.bin act as blink negatives. The merge
+            // step skips the file when it does not exist (first-ever run).
             new MergeBinsStep("gaze.bin", "blink.bin"),
-            new TrainerCalibrationStep(trainer, processingLoop),
+            new TrainerCalibrationStep(trainer, processingLoop,
+                CreateTrainerOptions("blink")),
             new CommandDispatchStep("close")
-
         ];
 
         return steps;

@@ -83,6 +83,13 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
 
     public void RunTraining(string usercalbinPath, string outputfilePath)
     {
+        RunTraining(usercalbinPath, outputfilePath, new TrainerOptions());
+    }
+
+    public void RunTraining(string usercalbinPath, string outputfilePath, TrainerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
         if (!File.Exists(usercalbinPath))
             throw new FileNotFoundException(usercalbinPath + " not found");
 
@@ -99,14 +106,9 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
         var workspacePath = Path.Combine(Baballonia.Utils.PersistentDataDirectory, "Trainer");
         Directory.CreateDirectory(workspacePath);
 
-        // Keep the shipped baseline checkpoints available without overwriting
-        // a warm-start checkpoint left behind by a previous training run.
-        foreach (var baseline in Directory.GetFiles(basePath, "baseline_*.pth"))
-        {
-            var destination = Path.Combine(workspacePath, Path.GetFileName(baseline));
-            if (!File.Exists(destination))
-                File.Copy(baseline, destination);
-        }
+        // The shipped baseline_*.pth files are only useful to the legacy
+        // trainer. The current trainer warms up from its own per-part
+        // checkpoints under <workspace>/parts, so they are no longer copied.
 
         lock (_lock)
         {
@@ -117,7 +119,7 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
                 throw new Exception("Training process already running");
 
             // Wrap both args in quotes to handle spaces in user names
-            var launchArgs = $"\"{usercalbinPath}\" \"{outputfilePath}\"";
+            var launchArgs = $"\"{usercalbinPath}\" \"{outputfilePath}\" {options.ToArguments()}";
             var startInfo = new ProcessStartInfo
             {
                 FileName = trainerPath,
@@ -155,7 +157,7 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
         }
     }
 
-    public Task WaitAsync()
+    public async Task WaitAsync()
     {
         Process? process;
         lock (_lock)
@@ -163,9 +165,13 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
             process = _trainerProcess;
         }
 
-        return process != null
-            ? process.WaitForExitAsync()
-            : Task.CompletedTask;
+        if (process == null)
+            return;
+
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException(
+                $"Trainer exited with code {process.ExitCode}. Check the application log for details.");
     }
 
     public void Dispose()

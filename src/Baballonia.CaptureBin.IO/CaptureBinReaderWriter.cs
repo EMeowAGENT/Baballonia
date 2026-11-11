@@ -85,6 +85,46 @@ public static class CaptureBin
     }
 
     /// <summary>
+    /// Enumerate only frame headers, skipping the JPEG payloads. Useful for
+    /// cheap capture-quality checks that do not need to decode images.
+    /// </summary>
+    public static IEnumerable<CaptureFrameHeader> ReadHeaders(string path)
+    {
+        using var stream = File.OpenRead(path);
+        var headerBytes = new byte[HeaderSize];
+
+        while (true)
+        {
+            var read = FillBuffer(stream, headerBytes);
+            if (read == 0) yield break;
+            if (read < headerBytes.Length) yield break;
+
+            var header = BytesToStruct<CaptureFrameHeader>(headerBytes);
+            if (header.JpegDataLeftLength > 100 * 1024 * 1024u ||
+                header.JpegDataRightLength > 100 * 1024 * 1024u)
+                yield break;
+
+            var payloadLength = (long)header.JpegDataLeftLength + header.JpegDataRightLength;
+            if (payloadLength > 0)
+            {
+                if (stream.CanSeek)
+                {
+                    if (stream.Position + payloadLength > stream.Length)
+                        yield break;
+                    stream.Seek(payloadLength, SeekOrigin.Current);
+                }
+                else
+                {
+                    if (!SkipBytes(stream, payloadLength))
+                        yield break;
+                }
+            }
+
+            yield return header;
+        }
+    }
+
+    /// <summary>
     /// Convenience: write all frames to file path (overwrites).
     /// </summary>
     public static void WriteAll(string path, IEnumerable<Frame> frames)
@@ -144,9 +184,22 @@ public static class CaptureBin
         }
     }
 
-    private static byte[]? ReadBytes(Stream s, int length)
+    private static bool SkipBytes(Stream stream, long count)
     {
-        if (length == 0) return [];
+        var buffer = new byte[Math.Min(1024 * 1024, (int)Math.Max(1, count))];
+        while (count > 0)
+        {
+            var read = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, count));
+            if (read <= 0)
+                return false;
+            count -= read;
+        }
+
+        return true;
+    }
+
+    private static byte[]? ReadBytes(Stream s, int length)
+    {        if (length == 0) return [];
         var data = new byte[length];
         int total = 0;
         while (total < length)
