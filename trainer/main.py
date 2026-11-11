@@ -93,8 +93,8 @@ def parse_args(argv=None):
     parser.add_argument(
         "--min-steps",
         type=int,
-        default=400,
-        help="minimum number of optimizer steps per part (default: 400)",
+        default=200,
+        help="minimum number of optimizer steps per part (default: 200)",
     )
     parser.add_argument(
         "--warm-start",
@@ -220,7 +220,7 @@ EARLY_STOP_PATIENCE = 3
 MAX_STEPS = 400
 
 
-def compute_steps(dataset_count, epochs, batch_size, min_steps=400, max_steps=MAX_STEPS):
+def compute_steps(dataset_count, epochs, batch_size, min_steps=200, max_steps=MAX_STEPS):
     """Derive an optimizer-step budget from the dataset size and target epochs.
 
     Kept as a pure function so the C# side and tests can reason about the same

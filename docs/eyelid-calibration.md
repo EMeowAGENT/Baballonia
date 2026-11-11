@@ -102,8 +102,8 @@ trainer exports a cached blink submodel. The per-part checkpoints live in
 `~/.config/ProjectBabble/Trainer/parts/model_<part>_<side>.pth` with a small
 `state.json` describing the data hash. A part whose data did not change is not
 retrained. On the very first run there may be no cached blink checkpoint; the
-trainer then trains a minimal (~150 step) blink submodel from the available
-frames so the merged ONNX still has valid gaze and blink outputs.
+trainer then trains a minimal blink submodel (at least the configured minimum,
+200 steps by default) from the available frames so the merged ONNX still has valid gaze and blink outputs.
 
 Brow is no longer trained or exported. `DefaultInferenceRunner` only reads the
 six gaze/lid channels (`leftEyePitch`, `leftEyeYaw`, `leftEyeLid`,
@@ -112,7 +112,7 @@ gaze (pitch/yaw) and blink (lid/widen) and its `blendshape_names` metadata lists
 the eight channels so those six map cleanly.
 
 The trainer now derives its step budget from the dataset size and a target
-epoch count (10–15 epochs for gaze, fewer for blink, clamped to 400 steps),
+epoch count (12 by default; 200–400 steps after clamping),
 holds out the newest ~15% of frames for validation, and stops early after three
 non-improving checks while keeping the best weights.
 

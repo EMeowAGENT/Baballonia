@@ -341,14 +341,16 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
 
         void UpdateBitmap(Mat image)
         {
+            var expectedFormat = image.Channels() == 3 ? PixelFormats.Bgr24 : PixelFormats.Gray8;
             if (_bitmap is null ||
                 _bitmap.PixelSize.Width != image.Width ||
-                _bitmap.PixelSize.Height != image.Height)
+                _bitmap.PixelSize.Height != image.Height ||
+                _bitmap.Format != expectedFormat)
             {
                 _bitmap = new WriteableBitmap(
                     new PixelSize(image.Width, image.Height),
                     new Vector(96, 96),
-                    image.Channels() == 3 ? PixelFormats.Bgr24 : PixelFormats.Gray8,
+                    expectedFormat,
                     AlphaFormat.Opaque);
             }
 
@@ -596,26 +598,40 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
             await StartCameraWithMaximization(RightCamera, startMaximized: false);
     }
 
+    private static void RunOnUi(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            action();
+        else
+            Dispatcher.UIThread.Post(action);
+    }
+
     private void EyePipelineExceptionHandler(EyePipelineEvents.ExceptionEvent e)
     {
-        LeftCamera.StartButtonEnabled = true;
-        LeftCamera.StopButtonEnabled = false;
-        LeftCamera.Bitmap = null;
-        LeftCamera.IsCameraRunning = false;
+        RunOnUi(() =>
+        {
+            LeftCamera.StartButtonEnabled = true;
+            LeftCamera.StopButtonEnabled = false;
+            LeftCamera.Bitmap = null;
+            LeftCamera.IsCameraRunning = false;
 
-        RightCamera.StartButtonEnabled = true;
-        RightCamera.StopButtonEnabled = false;
-        RightCamera.Bitmap = null;
-        RightCamera.IsCameraRunning = false;
+            RightCamera.StartButtonEnabled = true;
+            RightCamera.StopButtonEnabled = false;
+            RightCamera.Bitmap = null;
+            RightCamera.IsCameraRunning = false;
+        });
     }
 
     private void FacePipelineExceptionHandler(FacePipelineEvents.ExceptionEvent e)
     {
-        FaceCamera.StartButtonEnabled = true;
-        FaceCamera.StopButtonEnabled = false;
+        RunOnUi(() =>
+        {
+            FaceCamera.StartButtonEnabled = true;
+            FaceCamera.StopButtonEnabled = false;
 
-        FaceCamera.Bitmap = null;
-        FaceCamera.IsCameraRunning = false;
+            FaceCamera.Bitmap = null;
+            FaceCamera.IsCameraRunning = false;
+        });
     }
 
     [RelayCommand]

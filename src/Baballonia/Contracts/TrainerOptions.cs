@@ -19,7 +19,7 @@ public sealed class TrainerOptions
     public int? Epochs { get; init; }
 
     /// <summary>Minimum optimizer steps per part.</summary>
-    public int MinSteps { get; init; } = 400;
+    public int MinSteps { get; init; } = 200;
 
     /// <summary>Continue from the per-part cached weights with a lower LR.</summary>
     public bool WarmStart { get; init; } = true;

@@ -142,10 +142,8 @@ public class EyePipelineManager
         // Gaze needs to follow saccades, while the eyelid channels benefit from
         // more smoothing. Keep the existing global setting for the lids and give
         // the four gaze channels a faster default cutoff (tunable via settings).
-        var gazeCutoff = _localSettings.ReadSetting("AppSettings_EyeOneEuroGazeMinFreqCutoff",
-            Math.Max(cutoff, 4f));
-        var gazeBeta = _localSettings.ReadSetting("AppSettings_EyeOneEuroGazeSpeedCutoff",
-            Math.Max(speedCutoff, 2f));
+        var gazeCutoff = _localSettings.ReadSetting("AppSettings_EyeOneEuroGazeMinFreqCutoff", 4f);
+        var gazeBeta = _localSettings.ReadSetting("AppSettings_EyeOneEuroGazeSpeedCutoff", 2f);
 
         var eyeArray = new float[Utils.EyeRawExpressions];
         var minCutoffs = new[]

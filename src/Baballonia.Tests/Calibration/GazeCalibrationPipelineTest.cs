@@ -100,7 +100,7 @@ public class GazeCalibrationPipelineTest
 
     private sealed class FakeInferenceRunner : IInferenceRunner
     {
-        public const float LeftPitch = 0.7f;
+        public const float LeftPitch = 0.6f;
         public const float LeftYaw = 0.2f;
         public const float LeftLid = 0.05f;
         public const float RightPitch = 0.3f;

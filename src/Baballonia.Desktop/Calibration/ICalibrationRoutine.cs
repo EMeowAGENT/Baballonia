@@ -127,7 +127,15 @@ public abstract class BaseCaptureStep(string name, uint flags, TimeSpan time) : 
             return;
 
         var images = frame.image.Split();
-        AddFrame(images);
+        try
+        {
+            AddFrame(images);
+        }
+        finally
+        {
+            foreach (var image in images)
+                image.Dispose();
+        }
     }
 
     public virtual Frame AddFrame(Mat[] images)
@@ -489,15 +497,22 @@ public class EyeCalibration(
     {
         var enhancerType = localSettings.ReadSetting<string>(EyelidEnhancerSetting, "pfld") ?? "pfld";
         // EyePipelineManager treats anything except an explicit "disabled" as
-        // PFLD (unknown values fall back to PFLD), so mirror that here.
-        return !string.Equals(enhancerType, "disabled", StringComparison.OrdinalIgnoreCase);
+        // PFLD (unknown values fall back to PFLD), but it also disables the
+        // enhancer when the model file is missing. Mirror both conditions so we
+        // do not skip blink training while the runtime has no PFLD model.
+        if (string.Equals(enhancerType, "disabled", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var modelName = localSettings.ReadSetting<string>("EyeHome_EyelidModel", "pfld-sim.onnx")
+                        ?? "pfld-sim.onnx";
+        return File.Exists(Path.Combine(AppContext.BaseDirectory, modelName));
     }
 
     private TrainerOptions CreateTrainerOptions(params string[] parts) => new()
     {
         Parts = parts,
         Epochs = 12,
-        MinSteps = 400,
+        MinSteps = 200,
         WarmStart = true,
         ProgressEvery = 25,
     };

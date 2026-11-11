@@ -150,8 +150,8 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
                 EnableRaisingEvents = true,
             };
             _trainerProcess.OutputDataReceived += NewLineEventHandler;
-            _trainerProcess.Exited += (sender, args) => { Interlocked.Exchange(ref _trainerProcess, null); };
-
+            // Keep the reference until WaitAsync has read ExitCode; clearing it
+            // from the Exited event would make a fast failure look like success.
             _trainerProcess.Start();
             _trainerProcess.BeginOutputReadLine();
         }
@@ -169,6 +169,12 @@ public partial class TrainerService(ILogger<TrainerService> logger) : ITrainerSe
             return;
 
         await process.WaitForExitAsync();
+        lock (_lock)
+        {
+            if (ReferenceEquals(_trainerProcess, process))
+                _trainerProcess = null;
+        }
+
         if (process.ExitCode != 0)
             throw new InvalidOperationException(
                 $"Trainer exited with code {process.ExitCode}. Check the application log for details.");
