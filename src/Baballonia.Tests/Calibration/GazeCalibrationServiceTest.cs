@@ -56,6 +56,36 @@ public class GazeCalibrationServiceTest
     }
 
     [TestMethod]
+    public void TryFitAndSave_AcceptsAlreadyGoodModelWithoutSaving()
+    {
+        // The raw model already matches the labels, so there is nothing to
+        // correct. This must be a success (skip the full retrain), but no
+        // unnecessary identity calibration should be persisted.
+        var random = new Random(11);
+        var samples = new List<GazeCalibrationSample>();
+        for (var i = 0; i < Count; i++)
+        {
+            var lx = 0.15f + (float)random.NextDouble() * 0.7f;
+            var ly = 0.15f + (float)random.NextDouble() * 0.7f;
+            var rx = 0.15f + (float)random.NextDouble() * 0.7f;
+            var ry = 0.15f + (float)random.NextDouble() * 0.7f;
+            samples.Add(new GazeCalibrationSample(
+                new[] { lx, ly, 0.05f, rx, ry, 0.05f },
+                new[] { ToDegrees(lx), ToDegrees(ly), ToDegrees(rx), ToDegrees(ry) },
+                (ulong)(i * 16)));
+        }
+
+        var service = new GazeCalibrationService(new InMemorySettingsService());
+        var saved = service.TryFitAndSave(samples, ModelHash, out var report);
+
+        Assert.IsTrue(saved, report.FailureReason);
+        Assert.IsTrue(report.Success);
+        Assert.IsTrue(report.NoChangeNeeded);
+        Assert.IsFalse(service.HasActiveCalibration);
+        Assert.IsTrue(report.RmsBeforeDeg <= 3.0, $"before={report.RmsBeforeDeg:F2}");
+    }
+
+    [TestMethod]
     public void TryFitAndSave_RejectsTooFewSamples()
     {
         var samples = CreateSamples(100);

@@ -14,4 +14,8 @@
     <ProjectReference Include="..\PaperTracker.Protocol\PaperTracker.Protocol.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Baballonia.Tests" />
+  </ItemGroup>
+
 </Project>
