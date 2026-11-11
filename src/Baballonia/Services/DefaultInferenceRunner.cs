@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Baballonia.Services;
 
@@ -21,6 +22,13 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
     private InferenceSession _session;
     private string[] _outputExpressionNames;
     private bool _isOldEyeModel;
+    private string _activeProvider = "CPUExecutionProvider";
+
+    /// <summary>
+    /// Execution provider that was successfully registered for the current session
+    /// ("CPUExecutionProvider" when no accelerator could be used).
+    /// </summary>
+    public string ActiveProvider => _activeProvider;
 
 
     /// <summary>
@@ -37,9 +45,13 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
         if (useGpu)
             ConfigurePlatformSpecificGpu(sessionOptions, modelPath);
         else
+        {
             sessionOptions.AppendExecutionProvider_CPU();
+            _activeProvider = "CPUExecutionProvider";
+        }
 
         _session = new InferenceSession(modelPath, sessionOptions);
+        LogActiveExecutionProviders(modelPath);
         _inputName = _session.InputMetadata.Keys.First();
         var dimensions = _session.InputMetadata.Values.First().Dimensions;
         InputSize = new Size(dimensions[2], dimensions[3]);
@@ -80,6 +92,7 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
             !OperatingSystem.IsAndroidVersionAtLeast(15)) // At most 15
         {
             sessionOptions.AppendExecutionProvider_Nnapi();
+            _activeProvider = "NnapiExecutionProvider";
             _logger.LogInformation("Initialized ExecutionProvider: nnAPI for {ModelName}", modelName);
             return;
         }
@@ -91,6 +104,7 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
             OperatingSystem.IsTvOS())
         {
             sessionOptions.AppendExecutionProvider_CoreML();
+            _activeProvider = "CoreMLExecutionProvider";
             _logger.LogInformation("Initialized ExecutionProvider: CoreML for {ModelName}", modelName);
             return;
         }
@@ -102,27 +116,31 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
             try
             {
                 sessionOptions.AppendExecutionProvider_DML();
+                _activeProvider = "DmlExecutionProvider";
                 _logger.LogInformation("Initialized ExecutionProvider: DirectML for {ModelName}", modelName);
                 return;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                _logger.LogWarning("Failed to create DML Execution Provider on Windows. Falling back to CUDA...");
+                _logger.LogWarning(ex,
+                    "Failed to create DML Execution Provider on Windows. Falling back to CUDA...");
             }
         }
 
         // If the user's system does not support DirectML (for whatever reason,
         // it's shipped with Windows 10, version 1903(10.0; Build 18362)+
         // Fallback on good ol' CUDA
+        PreloadCudaDependencies();
         try
         {
             sessionOptions.AppendExecutionProvider_CUDA();
+            _activeProvider = "CUDAExecutionProvider";
             _logger.LogInformation("Initialized ExecutionProvider: CUDA for {ModelName}", modelName);
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            _logger.LogWarning("Failed to create CUDA Execution Provider.");
+            _logger.LogWarning(ex, "Failed to create CUDA Execution Provider for {ModelName}", modelName);
         }
 
         // And, if CUDA fails (or we have an AMD card)
@@ -130,28 +148,121 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
         try
         {
             sessionOptions.AppendExecutionProvider_MIGraphX();
+            _activeProvider = "MIGraphXExecutionProvider";
             _logger.LogInformation("Initialized ExecutionProvider: MIGraphX for {ModelName}", modelName);
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            _logger.LogWarning("Failed to create MIGraphX Execution Provider.");
+            _logger.LogWarning(ex, "Failed to create MIGraphX Execution Provider for {ModelName}", modelName);
         }
 
         // Finally, try OpenVINO (for Intel CPUs/GPUs)
         try
         {
             sessionOptions.AppendExecutionProvider_OpenVINO();
+            _activeProvider = "OpenVINOExecutionProvider";
             _logger.LogInformation("Initialized ExecutionProvider: OpenVINO for {ModelName}", modelName);
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            _logger.LogWarning("Failed to create OpenVINO Execution Provider.");
+            _logger.LogWarning(ex, "Failed to create OpenVINO Execution Provider for {ModelName}", modelName);
         }
 
-        _logger.LogWarning("No GPU acceleration will be applied.");
+        _logger.LogWarning("No GPU acceleration will be applied for {ModelName}.", modelName);
         sessionOptions.AppendExecutionProvider_CPU();
+        _activeProvider = "CPUExecutionProvider";
+    }
+
+    /// <summary>
+    /// Loads the CUDA EP's runtime dependencies into the global symbol scope before the
+    /// provider shared library is opened.
+    /// <para>
+    /// The Arch <c>onnxruntime-cuda</c> package builds <c>libonnxruntime_providers_cuda.so</c>
+    /// with references to cuDNN symbols but without a corresponding <c>DT_NEEDED</c> entry for
+    /// <c>libcudnn.so</c>. Loading the provider then fails with
+    /// "Failed to load shared library" / "undefined symbol: cudnnGetConvolutionBackwardDataAlgorithm_v7".
+    /// <c>NativeLibrary.Load</c> uses <c>RTLD_LOCAL</c>, so the dependency has to be opened with
+    /// <c>RTLD_GLOBAL</c> for the provider library to resolve against it.
+    /// </para>
+    /// </summary>
+    private void PreloadCudaDependencies()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        foreach (var library in CudnnLibraries)
+        {
+            try
+            {
+                if (DlOpen(library, RtldNow | RtldGlobal) != IntPtr.Zero)
+                {
+                    _logger.LogDebug("Preloaded {Library} for the CUDA Execution Provider", library);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not preload {Library} for the CUDA Execution Provider", library);
+            }
+        }
+
+        _logger.LogDebug(
+            "Could not preload cuDNN; the CUDA Execution Provider will fail to load if the provider library does not declare it");
+    }
+
+    /// <summary>
+    /// Logs which execution providers the session actually ended up with.
+    /// Runs once per model load, never per inference frame.
+    /// </summary>
+    private void LogActiveExecutionProviders(string modelPath)
+    {
+        var modelName = Path.GetFileName(modelPath);
+        string ortVersion;
+        string[] availableProviders;
+        try
+        {
+            ortVersion = OrtEnv.Instance().GetVersionString() ?? "unknown";
+            availableProviders = OrtEnv.Instance().GetAvailableProviders();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not query the ONNX Runtime environment for {ModelName}", modelName);
+            availableProviders = [];
+            ortVersion = "unknown";
+        }
+
+        _logger.LogInformation(
+            "{ModelName}: execution provider {ActiveProvider} requested; native ORT {OrtVersion}; compiled providers: {AvailableProviders}",
+            modelName, _activeProvider, ortVersion,
+            availableProviders.Length > 0 ? string.Join(", ", availableProviders) : "unknown");
+
+        try
+        {
+            // GetEpDeviceForInputs was added in ONNX Runtime 1.23. The library project still
+            // compiles against the managed 1.22 package pulled in by Microsoft.ML.OnnxTransformer,
+            // so probe for it at runtime instead of taking a hard compile-time dependency.
+            var method = typeof(InferenceSession).GetMethod(
+                "GetEpDeviceForInputs", Type.EmptyTypes);
+            if (method?.Invoke(_session, null) is System.Collections.IEnumerable devices)
+            {
+                var inputProviders = devices
+                    .Cast<object>()
+                    .Select(device => device.GetType().GetProperty("EpName")?.GetValue(device) as string)
+                    .Where(name => !string.IsNullOrEmpty(name))
+                    .Distinct()
+                    .ToArray();
+                if (inputProviders.Length > 0)
+                    _logger.LogDebug("{ModelName}: input EP device(s): {InputProviders}",
+                        modelName, string.Join(", ", inputProviders));
+            }
+        }
+        catch (Exception ex)
+        {
+            // Requires native ORT >= 1.23; an older system library does not expose this query.
+            _logger.LogDebug(ex, "{ModelName}: could not query per-input EP devices", modelName);
+        }
     }
 
     /// <summary>
@@ -174,6 +285,14 @@ public class DefaultInferenceRunner(ILoggerFactory loggerFactory) : IInferenceRu
         sessionOptions.EnableMemoryPattern = true;
         return sessionOptions;
     }
+
+    private const int RtldNow = 2;
+    private const int RtldGlobal = 0x100;
+
+    private static readonly string[] CudnnLibraries = ["libcudnn.so.9", "libcudnn.so"];
+
+    [DllImport("libdl.so.2", EntryPoint = "dlopen", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr DlOpen(string fileName, int flags);
 
     /// <summary>
     /// Runs inference on current InputTensor
