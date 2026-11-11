@@ -8,6 +8,7 @@ using Baballonia.Factories;
 using Baballonia.Helpers;
 using Baballonia.Models;
 using Baballonia.Services;
+using Baballonia.Services.Calibration;
 using Baballonia.Services.Inference;
 using Baballonia.Services.Inference.Platforms;
 using Baballonia.ViewModels;
@@ -106,6 +107,7 @@ public partial class App : Application
             services.AddSingleton<FaceProcessingPipeline>();
             services.AddSingleton<FacePipelineManager>();
             services.AddSingleton<IFacePipelineEventBus, FacePipelineEventBus>();
+            services.AddSingleton<GazeCalibrationService>();
             services.AddSingleton<EyeProcessingPipeline>();
             services.AddSingleton<EyePipelineManager>();
             services.AddSingleton<IEyePipelineEventBus, EyePipelineEventBus>();

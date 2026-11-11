@@ -1,5 +1,6 @@
 using OpenCvSharp;
-﻿using Baballonia.Services.events;
+﻿using Baballonia.Services.Calibration;
+using Baballonia.Services.events;
 using Baballonia.Services.Inference.Enums;
 using System;
 
@@ -29,6 +30,13 @@ public class EyeProcessingPipeline(IEyePipelineEventBus eyePipelineEventBus) : D
     public EyelidMode EyelidModeSetting { get; set; } = EyelidMode.Both;
 
     public bool StabilizeEyes { get; set; } = true;
+
+    /// <summary>
+    /// Optional affine gaze calibration. When present it is applied after the
+    /// eyelid enhancer (so raw calibration samples never include the previous
+    /// correction) and before the OneEuro filter and ProcessExpressions.
+    /// </summary>
+    public GazeCalibrationService? GazeCalibration { get; set; }
 
     public float[]? RunUpdate()
     {
@@ -66,6 +74,14 @@ public class EyeProcessingPipeline(IEyePipelineEventBus eyePipelineEventBus) : D
                 return null;
 
             EyelidEnhancer?.Enhance(inferenceResult);
+
+            // Publish the raw model output for calibration BEFORE applying any
+            // affine correction, so a recalibration never fits on top of the
+            // previous one. Clone because subscribers may keep the array.
+            eyePipelineEventBus.Publish(
+                new EyePipelineEvents.GazeCalibrationSampleEvent((float[])inferenceResult.Clone()));
+
+            GazeCalibration?.Apply(ref inferenceResult);
 
             if (Filter != null)
             {

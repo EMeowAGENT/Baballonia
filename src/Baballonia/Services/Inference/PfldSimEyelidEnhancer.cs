@@ -26,6 +26,7 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
     private const double DefaultClosedRatio = 0.1;
     private const double CalibrationNaturalOpenScale = 0.9;
     private const string EyelidCalibrationSettingKey = "EyelidCalibrationState";
+    private const int FallbackInputSize = 112;
 
     private readonly DefaultInferenceRunner _inferenceRunner;
     private readonly MatToFloatTensorConverter _converter = new();
@@ -35,11 +36,14 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
     private readonly ILocalSettingsService? _localSettings;
     private readonly EyeProcessingPipeline.EyelidMode _mode;
     private readonly object _calibrationLock = new();
+    private readonly object _eyeLock = new();
     private readonly List<double> _leftCalibrationSamples = new();
     private readonly List<double> _rightCalibrationSamples = new();
 
     private Mat? _leftEye;
     private Mat? _rightEye;
+    private Mat? _leftChannelScratch;
+    private Mat? _rightChannelScratch;
     private bool _warnedAboutChannels;
     private TaskCompletionSource<bool>? _calibrationTcs;
     private CancellationTokenRegistration _calibrationCancellationRegistration;
@@ -62,27 +66,30 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
         if (transformedEyes == null || transformedEyes.Empty())
             return;
 
-        var channels = Cv2.Split(transformedEyes);
-        if (channels.Length < 2)
+        lock (_eyeLock)
         {
-            foreach (var channel in channels)
-                channel.Dispose();
-
-            if (!_warnedAboutChannels)
+            if (transformedEyes.Channels() < 2)
             {
-                _warnedAboutChannels = true;
-                _logger?.LogWarning(
-                    "Dual-eye transformer did not produce two channels; PFLD eyelid enhancer skipped for this frame.");
+                if (!_warnedAboutChannels)
+                {
+                    _warnedAboutChannels = true;
+                    _logger?.LogWarning(
+                        "Dual-eye transformer did not produce two channels; PFLD eyelid enhancer skipped for this frame.");
+                }
+
+                return;
             }
 
-            return;
+            var inputSize = _inferenceRunner.InputSize;
+            var targetSize = inputSize.Width > 0 && inputSize.Height > 0
+                ? inputSize
+                : new Size(FallbackInputSize, FallbackInputSize);
+
+            // Channel 0 is the left camera, channel 1 the right camera; keep the
+            // existing mapping into _leftEye/_rightEye.
+            PrepareEye(transformedEyes, 0, ref _leftEye, ref _leftChannelScratch, targetSize);
+            PrepareEye(transformedEyes, 1, ref _rightEye, ref _rightChannelScratch, targetSize);
         }
-
-        UpdateEye(ref _leftEye, channels[0]);
-        UpdateEye(ref _rightEye, channels[1]);
-
-        foreach (var channel in channels)
-            channel.Dispose();
     }
 
     public void Enhance(float[] expressions)
@@ -90,42 +97,45 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
         if (expressions == null || expressions.Length < 6)
             return;
 
-        // Downstream expects index 2 = model-left lid (physical right eye) and
-        // index 5 = model-right lid (physical left eye), matching the swap
-        // already present in EyeProcessingPipeline.ProcessExpressions.
-        switch (_mode)
+        lock (_eyeLock)
         {
-            case EyeProcessingPipeline.EyelidMode.Both:
+            // Downstream expects index 2 = model-left lid (physical right eye) and
+            // index 5 = model-right lid (physical left eye), matching the swap
+            // already present in EyeProcessingPipeline.ProcessExpressions.
+            switch (_mode)
             {
-                var left = ProcessEye(_leftEye, _leftTracker, true);
-                var right = ProcessEye(_rightEye, _rightTracker, false);
-                if (right.HasValue) expressions[2] = right.Value;
-                if (left.HasValue) expressions[5] = left.Value;
-                break;
-            }
-            case EyeProcessingPipeline.EyelidMode.LeftOnly:
-            {
-                var left = ProcessEye(_leftEye, _leftTracker, true);
-                if (left.HasValue)
+                case EyeProcessingPipeline.EyelidMode.Both:
                 {
-                    // Mirror the physical left eye onto both outputs.
-                    expressions[2] = left.Value;
-                    expressions[5] = left.Value;
+                    var left = ProcessEye(_leftEye, _leftTracker, true);
+                    var right = ProcessEye(_rightEye, _rightTracker, false);
+                    if (right.HasValue) expressions[2] = right.Value;
+                    if (left.HasValue) expressions[5] = left.Value;
+                    break;
                 }
-
-                break;
-            }
-            case EyeProcessingPipeline.EyelidMode.RightOnly:
-            {
-                var right = ProcessEye(_rightEye, _rightTracker, false);
-                if (right.HasValue)
+                case EyeProcessingPipeline.EyelidMode.LeftOnly:
                 {
-                    // Mirror the physical right eye onto both outputs.
-                    expressions[2] = right.Value;
-                    expressions[5] = right.Value;
-                }
+                    var left = ProcessEye(_leftEye, _leftTracker, true);
+                    if (left.HasValue)
+                    {
+                        // Mirror the physical left eye onto both outputs.
+                        expressions[2] = left.Value;
+                        expressions[5] = left.Value;
+                    }
 
-                break;
+                    break;
+                }
+                case EyeProcessingPipeline.EyelidMode.RightOnly:
+                {
+                    var right = ProcessEye(_rightEye, _rightTracker, false);
+                    if (right.HasValue)
+                    {
+                        // Mirror the physical right eye onto both outputs.
+                        expressions[2] = right.Value;
+                        expressions[5] = right.Value;
+                    }
+
+                    break;
+                }
             }
         }
     }
@@ -172,10 +182,17 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
             _calibrationCancellationRegistration.Dispose();
         }
 
-        _leftEye?.Dispose();
-        _leftEye = null;
-        _rightEye?.Dispose();
-        _rightEye = null;
+        lock (_eyeLock)
+        {
+            _leftEye?.Dispose();
+            _leftEye = null;
+            _rightEye?.Dispose();
+            _rightEye = null;
+            _leftChannelScratch?.Dispose();
+            _leftChannelScratch = null;
+            _rightChannelScratch?.Dispose();
+            _rightChannelScratch = null;
+        }
     }
 
     private float? ProcessEye(Mat? eye, PercentileTracker tracker, bool isLeft)
@@ -183,10 +200,11 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
         if (eye == null || eye.Empty())
             return null;
 
-        using var prepared = eye.Clone();
         try
         {
-            _converter.Convert(prepared, _inferenceRunner.GetInputTensor());
+            // The stored eye is already prepared at the model input size, so no
+            // clone or resize is needed; the converter only reads from it.
+            _converter.Convert(eye, _inferenceRunner.GetInputTensor());
             var outputs = _inferenceRunner.Run();
             if (outputs == null)
                 return null;
@@ -195,11 +213,22 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
             if (double.IsNaN(normalized))
                 return null;
 
-            tracker.Add(normalized);
-            RecordCalibrationSample(isLeft, normalized);
-            var (open, closed) = tracker.GetBounds();
-            var lid = PercentileTracker.MapToLid(normalized, open, closed);
-            return (float)lid;
+            // The worker writes samples/tracker state while calibration may read
+            // or override bounds from another thread; keep them under one lock.
+            lock (_calibrationLock)
+            {
+                tracker.Add(normalized);
+
+                if (_calibrationTcs != null)
+                {
+                    var samples = isLeft ? _leftCalibrationSamples : _rightCalibrationSamples;
+                    samples.Add(normalized);
+                }
+
+                var (open, closed) = tracker.GetBounds();
+                var lid = PercentileTracker.MapToLid(normalized, open, closed);
+                return (float)lid;
+            }
         }
         catch (Exception ex)
         {
@@ -235,31 +264,39 @@ public sealed class PfldSimEyelidEnhancer : IEyelidEnhancer
         return (v1 + v2) * 0.5 / width;
     }
 
-    private static void UpdateEye(ref Mat? target, Mat source)
+    /// <summary>
+    /// Extracts one channel into reusable scratch storage, converts it to 8-bit
+    /// grayscale, resizes it once to the model input size and equalizes it.
+    /// Results are written into <paramref name="target"/>, which is reused
+    /// across frames so the steady-state path allocates nothing.
+    /// </summary>
+    private static void PrepareEye(Mat source, int channel, ref Mat? target, ref Mat? scratch, Size targetSize)
     {
-        target?.Dispose();
-        target = source.Clone();
-        if (target.Channels() > 1)
-            Cv2.CvtColor(target, target, ColorConversionCodes.BGR2GRAY);
+        scratch ??= new Mat();
+        Cv2.ExtractChannel(source, scratch, channel);
 
-        if (target.Type() != MatType.CV_8UC1)
-            target.ConvertTo(target, MatType.CV_8UC1);
-
-        Cv2.EqualizeHist(target, target);
-    }
-
-    private void RecordCalibrationSample(bool isLeft, double normalized)
-    {
-        if (double.IsNaN(normalized))
-            return;
-
-        lock (_calibrationLock)
+        var working = scratch;
+        Mat? converted = null;
+        try
         {
-            if (_calibrationTcs == null)
-                return;
+            if (working.Type() != MatType.CV_8UC1)
+            {
+                converted = new Mat();
+                working.ConvertTo(converted, MatType.CV_8UC1);
+                working = converted;
+            }
 
-            var samples = isLeft ? _leftCalibrationSamples : _rightCalibrationSamples;
-            samples.Add(normalized);
+            target ??= new Mat();
+            if (working.Width != targetSize.Width || working.Height != targetSize.Height)
+                Cv2.Resize(working, target, targetSize);
+            else
+                working.CopyTo(target);
+
+            Cv2.EqualizeHist(target, target);
+        }
+        finally
+        {
+            converted?.Dispose();
         }
     }
 

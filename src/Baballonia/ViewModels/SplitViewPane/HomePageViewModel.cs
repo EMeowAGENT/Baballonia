@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using Baballonia.Contracts;
 using Baballonia.Helpers;
 using Baballonia.Services;
@@ -197,16 +198,57 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
         public void FaceNewImageUpdateEventHandler(FacePipelineEvents.NewFrameEvent e)
         {
             if (IsCropMode)
-                FaceImageUpdateHandler(e.image);
+                PostImageToUi(e.image, FaceImageUpdateHandler);
         }
 
         public void FaceNewTransformedUpdateEventHandler(FacePipelineEvents.NewTransformedFrameEvent e)
         {
             if (!IsCropMode)
-                FaceImageUpdateHandler(e.image);
+                PostImageToUi(e.image, FaceImageUpdateHandler);
         }
 
-        private void FaceImageUpdateHandler(Mat image)
+        /// <summary>
+        /// The processing pipelines publish frames from a background worker. The
+        /// preview bitmap and its Avalonia properties must be touched on the UI
+        /// thread, and the pipeline owns (and disposes) the source Mat as soon as
+        /// the event returns, so hand the UI a private clone.
+        /// </summary>
+        private static void PostImageToUi(Mat? image, Action<Mat?> handler)
+        {
+            if (image is null)
+            {
+                Dispatcher.UIThread.Post(() => handler(null));
+                return;
+            }
+
+            var clone = image.Clone();
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                try
+                {
+                    handler(clone);
+                }
+                finally
+                {
+                    clone.Dispose();
+                }
+                return;
+            }
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                try
+                {
+                    handler(clone);
+                }
+                finally
+                {
+                    clone.Dispose();
+                }
+            });
+        }
+
+        private void FaceImageUpdateHandler(Mat? image)
         {
             if (image == null)
             {
@@ -232,16 +274,16 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
         public void EyeNewImageUpdateEventHandler(EyePipelineEvents.NewFrameEvent e)
         {
             if (IsCropMode)
-                EyeImageUpdateHandler(e.image);
+                PostImageToUi(e.image, EyeImageUpdateHandler);
         }
 
         public void EyeNewTransformedUpdateEventHandler(EyePipelineEvents.NewTransformedFrameEvent e)
         {
             if (!IsCropMode)
-                EyeImageUpdateHandler(e.image);
+                PostImageToUi(e.image, EyeImageUpdateHandler);
         }
 
-        private void EyeImageUpdateHandler(Mat image)
+        private void EyeImageUpdateHandler(Mat? image)
         {
             if (image == null)
             {
@@ -266,16 +308,14 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
                     case Camera.Left:
                     {
                         var leftHalf = new OpenCvSharp.Rect(0, 0, width / 2, height);
-                        var leftRoi = new Mat(image, leftHalf);
-
-
+                        using var leftRoi = new Mat(image, leftHalf);
                         UpdateBitmap(leftRoi);
                         break;
                     }
                     case Camera.Right:
                     {
                         var rightHalf = new OpenCvSharp.Rect(width / 2, 0, width / 2, height);
-                        var rightRoi = new Mat(image, rightHalf);
+                        using var rightRoi = new Mat(image, rightHalf);
                         UpdateBitmap(rightRoi);
                         break;
                     }
@@ -284,11 +324,18 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
             else if (channels == 2)
             {
                 var images = image.Split();
-
-                if (Camera == Camera.Left)
-                    UpdateBitmap(images[0]);
-                else if (Camera == Camera.Right)
-                    UpdateBitmap(images[1]);
+                try
+                {
+                    if (Camera == Camera.Left)
+                        UpdateBitmap(images[0]);
+                    else if (Camera == Camera.Right)
+                        UpdateBitmap(images[1]);
+                }
+                finally
+                {
+                    foreach (var channel in images)
+                        channel.Dispose();
+                }
             }
         }
 
@@ -308,10 +355,16 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
             CropManager.MaxSize.Height = _bitmap.PixelSize.Height;
             CropManager.MaxSize.Width = _bitmap.PixelSize.Width;
 
-            if (!image.IsContinuous()) image = image.Clone();
-
-            // scope for "using" a lock hehe...
+            Mat? contiguousCopy = null;
+            if (!image.IsContinuous())
             {
+                contiguousCopy = image.Clone();
+                image = contiguousCopy;
+            }
+
+            try
+            {
+                // scope for "using" a lock hehe...
                 using var frameBuffer = _bitmap.Lock();
 
                 var srcPtr = image.Data;
@@ -322,6 +375,10 @@ public partial class HomePageViewModel : ViewModelBase, IDisposable
                 {
                     Buffer.MemoryCopy(srcPtr.ToPointer(), destPtr.ToPointer(), size, size);
                 }
+            }
+            finally
+            {
+                contiguousCopy?.Dispose();
             }
 
             IsCameraRunning = true;

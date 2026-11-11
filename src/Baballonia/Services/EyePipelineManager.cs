@@ -1,4 +1,5 @@
 ﻿using Baballonia.Contracts;
+using Baballonia.Services.Calibration;
 using Baballonia.Services.Inference;
 using Baballonia.Services.Inference.Filters;
 using Baballonia.Services.Inference.Models;
@@ -22,24 +23,37 @@ public class EyePipelineManager
     private readonly ILocalSettingsService _localSettings;
     private readonly InferenceFactory _inferenceFactory;
     private readonly SingleCameraSourceFactory _singleCameraSourceFactory;
+    private readonly GazeCalibrationService _gazeCalibration;
 
     private string? _currentLeftAddress;
     private string? _currentRightAddress;
+    private string? _currentEyeModelHash;
 
     private bool _hasLoadedEyelidEnhancer;
     private string? _loadedEyelidEnhancerType;
     private string? _loadedEyelidModel;
     private EyeProcessingPipeline.EyelidMode _loadedEyelidMode;
 
+    /// <summary>
+    /// MD5 of the currently loaded eye model, or null when it could not be hashed.
+    /// Pass this to <see cref="GazeCalibrationService.TryFitAndSave"/> from the
+    /// capture step so the saved affine is bound to the model it was fitted for.
+    /// </summary>
+    public string? CurrentEyeModelHash => _currentEyeModelHash;
+
+    /// <summary>The shared gaze calibration service used by the eye pipeline.</summary>
+    public GazeCalibrationService GazeCalibration => _gazeCalibration;
+
     public EyePipelineManager(ILogger<EyePipelineManager> logger, EyeProcessingPipeline pipeline,
         ILocalSettingsService localSettings, InferenceFactory inferenceFactory,
-        SingleCameraSourceFactory singleCameraSourceFactory)
+        SingleCameraSourceFactory singleCameraSourceFactory, GazeCalibrationService gazeCalibration)
     {
         _logger = logger;
         _pipeline = pipeline;
         _localSettings = localSettings;
         _inferenceFactory = inferenceFactory;
         _singleCameraSourceFactory = singleCameraSourceFactory;
+        _gazeCalibration = gazeCalibration;
 
         InitializePipeline();
     }
@@ -52,6 +66,7 @@ public class EyePipelineManager
         dualTransformer.LeftTransformer.TargetSize = new Size(128, 128);
         dualTransformer.RightTransformer.TargetSize = new Size(128, 128);
         _pipeline.ImageTransformer = dualTransformer;
+        _pipeline.GazeCalibration = _gazeCalibration;
 
         _ = LoadInferenceAsync();
         LoadFilter();
@@ -63,27 +78,53 @@ public class EyePipelineManager
     {
         var inf = await Task.Run(CreateInference);
         _pipeline.InferenceService = inf;
+        LoadGazeCalibration();
     }
 
     private DefaultInferenceRunner CreateInference()
+    {
+        return _inferenceFactory.Create(ResolveEyeModelPath());
+    }
+
+    private string ResolveEyeModelPath()
     {
         const string defaultEyeModelName = "eyeModel.onnx";
         var eyeModelName = _localSettings.ReadSetting<string>("EyeHome_EyeModel", defaultEyeModelName);
         var eyeModelPath = Path.Combine(AppContext.BaseDirectory, eyeModelName);
 
-        if (File.Exists(eyeModelPath)) return _inferenceFactory.Create(eyeModelPath);
+        if (File.Exists(eyeModelPath)) return eyeModelPath;
         _logger.LogError("{} Does not exists, Loading default...", eyeModelPath);
 
-        eyeModelName = defaultEyeModelName;
-        eyeModelPath = Path.Combine(AppContext.BaseDirectory, eyeModelName);
-
-        return _inferenceFactory.Create(eyeModelPath);
+        return Path.Combine(AppContext.BaseDirectory, defaultEyeModelName);
     }
-
 
     public void LoadInference()
     {
         _pipeline.InferenceService = CreateInference();
+        LoadGazeCalibration();
+    }
+
+    /// <summary>
+    /// (Re)loads the affine gaze calibration for the currently active eye model.
+    /// Call this after changing <c>EyeHome_EyeModel</c> or after training a new
+    /// model so stale affine state from a previous model can never be applied.
+    /// </summary>
+    public void LoadGazeCalibration()
+    {
+        string hash;
+        try
+        {
+            var modelPath = ResolveEyeModelPath();
+            hash = File.Exists(modelPath) ? Utils.GenerateMD5(modelPath) : string.Empty;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not hash the active eye model; gaze calibration disabled");
+            hash = string.Empty;
+        }
+
+        _currentEyeModelHash = string.IsNullOrEmpty(hash) ? null : hash;
+        _gazeCalibration.Load(hash);
     }
 
     public void LoadFilter()
