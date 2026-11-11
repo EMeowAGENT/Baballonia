@@ -93,7 +93,7 @@ public class CalibrationService : ICalibrationService
     private readonly ConcurrentDictionary<string, CalibrationParameter> _expressionSettings = new();
 
     private readonly ILocalSettingsService _localSettingsService;
-    private readonly ProcessingLoopService _processingLoopService;
+    private readonly ProcessingLoopService? _processingLoopService;
 
     private bool _autoCalibrationEnabled;
 
@@ -114,7 +114,7 @@ public class CalibrationService : ICalibrationService
 
     public event Action<bool>? AutoCalibrationEnabledChanged;
 
-    public CalibrationService(ILocalSettingsService localSettingsService, ProcessingLoopService processingLoopService)
+    public CalibrationService(ILocalSettingsService localSettingsService, ProcessingLoopService? processingLoopService = null)
     {
         _localSettingsService = localSettingsService;
         _processingLoopService = processingLoopService;
@@ -122,7 +122,7 @@ public class CalibrationService : ICalibrationService
         // Restore the persisted toggle here, as AppSettingsViewModel is only created when its page is opened
         _autoCalibrationEnabled = _localSettingsService.ReadSetting("AppSettings_AutoCalibrationEnabled", false);
 
-        _processingLoopService.ExpressionChangeEvent += OnExpressionChanged;
+        _processingLoopService?.ExpressionChangeEvent += OnExpressionChanged;
 
         Load();
     }
