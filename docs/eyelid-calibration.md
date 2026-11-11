@@ -81,6 +81,42 @@ The old `wink_left.bin` / `wink_right.bin` files in
 deleted. Existing models trained with wink data can stay, because the enhancer
 overrides their lid output at runtime.
 
+## Capture duration and training cost
+
+Calibration was shortened and now only trains the parts the runtime consumes:
+
+| Routine | Capture time (PFLD on) | Capture time (PFLD off) |
+| --- | --- | --- |
+| Gaze only | 5 s tutorial + 30 s gaze | same |
+| Basic | 5 s + 45 s gaze | 5 s + 45 s gaze + 4 s blink tutorial + 15 s blink |
+| Quick | 5 s + 20 s gaze | 5 s + 20 s gaze + 4 s blink tutorial + 15 s blink |
+| Blink only | 4 s tutorial + 15 s blink | same |
+
+Gaze captures are validated before training: the capture must contain at least
+300 frames and cover at least 20° in both yaw and pitch (robust 1st–99th
+percentile span). If not, calibration fails with a clear retry message instead
+of training on bad data.
+
+When the PFLD enhancer is enabled, blink capture is skipped entirely and the
+trainer exports a cached blink submodel. The per-part checkpoints live in
+`~/.config/ProjectBabble/Trainer/parts/model_<part>_<side>.pth` with a small
+`state.json` describing the data hash. A part whose data did not change is not
+retrained. On the very first run there may be no cached blink checkpoint; the
+trainer then trains a minimal (~150 step) blink submodel from the available
+frames so the merged ONNX still has valid gaze and blink outputs.
+
+Brow is no longer trained or exported. `DefaultInferenceRunner` only reads the
+six gaze/lid channels (`leftEyePitch`, `leftEyeYaw`, `leftEyeLid`,
+`rightEyePitch`, `rightEyeYaw`, `rightEyeLid`); the merged model still exports
+gaze (pitch/yaw) and blink (lid/widen) and its `blendshape_names` metadata lists
+the eight channels so those six map cleanly.
+
+The trainer now derives its step budget from the dataset size and a target
+epoch count (10–15 epochs for gaze, fewer for blink, clamped to 400 steps),
+holds out the newest ~15% of frames for validation, and stops early after three
+non-improving checks while keeping the best weights.
+
+
 ## Model and license
 
 `pfld-sim.onnx` comes from the m-RNA/Baballonia `AddEyelidOpenness` branch,
