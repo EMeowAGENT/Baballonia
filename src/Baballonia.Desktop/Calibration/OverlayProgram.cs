@@ -37,7 +37,7 @@ public class OverlayProgram : IOverlayProgram
 
     public void Start()
     {
-        _process?.Kill();
+        KillProcess(_process);
 
         var processName = Path.GetFileNameWithoutExtension(_executablePath);
         foreach (var p in Process.GetProcesses().Where(p => p.ProcessName == processName))
@@ -92,8 +92,27 @@ public class OverlayProgram : IOverlayProgram
 
     public void Dispose()
     {
-        _process?.Kill();
+        KillProcess(_process);
         _process = null;
+    }
+
+    private static void KillProcess(Process? process)
+    {
+        if (process == null)
+            return;
+
+        try
+        {
+            process.Kill();
+        }
+        catch (InvalidOperationException)
+        {
+            // The process was never started (Start threw) or already exited.
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // Best-effort cleanup; the overlay is advisory.
+        }
     }
 
     private enum XrMode
