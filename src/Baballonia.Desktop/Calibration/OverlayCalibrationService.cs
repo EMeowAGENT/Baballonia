@@ -66,14 +66,28 @@ public class OverlayTrainerService(
             await calibrationStep.ExecuteAsync(messageDispatcher, _tokenSource.Token);
         }
 
-        var srcPath = Path.Combine(Utils.ModelDataDirectory, "tuned_temporal_eye_tracking_latest.onnx");
-        var destPath = Path.Combine(Utils.ModelsDirectory,
-            $"tuned_temporal_eye_tracking_{DateTime.Now:yyyyMMdd_HHmmss}.onnx");
+        if (eyeCalibration.LastCalibrationTrainedModel)
+        {
+            var srcPath = Path.Combine(Utils.ModelDataDirectory, "tuned_temporal_eye_tracking_latest.onnx");
+            if (!File.Exists(srcPath))
+                return (false, "Trainer did not produce an eye model");
 
-        File.Move(srcPath, destPath);
+            var destPath = Path.Combine(Utils.ModelsDirectory,
+                $"tuned_temporal_eye_tracking_{DateTime.Now:yyyyMMdd_HHmmss}.onnx");
 
-        localSettingsService.SaveSetting("EyeHome_EyeModel", destPath);
-        await eyePipelineManager.LoadInferenceAsync();
+            File.Move(srcPath, destPath);
+
+            // A full retrain produces a new model; an affine fitted for the old
+            // model must not leak into the new one.
+            eyePipelineManager.GazeCalibration.Reset();
+            localSettingsService.SaveSetting("EyeHome_EyeModel", destPath);
+            await eyePipelineManager.LoadInferenceAsync();
+        }
+        else
+        {
+            // Fast path: only the affine state changed. No ONNX move/reload.
+            eyePipelineManager.LoadGazeCalibration();
+        }
 
         if (localSettingsService.ReadSetting<bool>("AppSettings_ShareEyeData"))
         {

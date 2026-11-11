@@ -117,6 +117,15 @@ public partial class AppSettingsViewModel : ViewModelBase
     [property: SavedSetting("AppSettings_AutoCalibrationEnabled", false)]
     private bool _autoCalibrationEnabled;
 
+    /// <summary>
+    /// Fit the small per-user affine gaze correction instead of retraining the
+    /// whole eye model. Much faster and reversible; the full trainer remains
+    /// available by turning this off.
+    /// </summary>
+    [ObservableProperty]
+    [property: SavedSetting("AppSettings_UseAffineGazeCalibration", true)]
+    private bool _useAffineGazeCalibration = true;
+
     [ObservableProperty] private bool _onboardingEnabled;
 
     public string MachineID => _identityService.GetUniqueUserId();

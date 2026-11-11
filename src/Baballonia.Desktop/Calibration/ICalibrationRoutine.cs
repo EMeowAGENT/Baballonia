@@ -1,6 +1,8 @@
 ﻿using Baballonia.CaptureBin.IO;
 using Baballonia.Contracts;
 using Baballonia.Services;
+using Microsoft.Extensions.Logging;
+using Baballonia.Services.Calibration;
 using Baballonia.Services.events;
 using OpenCvSharp;
 using OverlaySDK;
@@ -165,11 +167,50 @@ public class GazeCaptureStep(IEyePipelineEventBus bus, TimeSpan time) : BasePosi
     CaptureFlags.FLAG_VERSION_BIT1 |
     CaptureFlags.FLAG_ROUTINE_BIT1, time)
 {
-    private Stopwatch _posDataTimer = new();
+    private readonly IEyePipelineEventBus _bus = bus;
+    private readonly Stopwatch _posDataTimer = new();
     private readonly TimeSpan _posDataTimeout = TimeSpan.FromSeconds(0.2);
+    private readonly Stopwatch _sampleClock = Stopwatch.StartNew();
+    private readonly object _sampleLock = new();
+    private readonly List<GazeCalibrationSample> _samples = new();
+    private Frame? _pendingFrame;
 
     public GazeCaptureStep(IEyePipelineEventBus bus) : this(bus, TimeSpan.FromSeconds(120))
     {
+    }
+
+    /// <summary>
+    /// Raw model-output/label pairs collected alongside the bin. Used by the
+    /// fast affine calibration; empty if the pipeline or pose data was unavailable.
+    /// </summary>
+    public IReadOnlyList<GazeCalibrationSample> GetSamples()
+    {
+        lock (_sampleLock)
+            return _samples.ToArray();
+    }
+
+    public int SampleCount
+    {
+        get
+        {
+            lock (_sampleLock)
+                return _samples.Count;
+        }
+    }
+
+    public override async Task ExecuteAsync(OverlayMessageDispatcher dispatcher, CancellationToken ct)
+    {
+        _bus.Subscribe<EyePipelineEvents.GazeCalibrationSampleEvent>(OnGazeCalibrationSample);
+        try
+        {
+            await base.ExecuteAsync(dispatcher, ct);
+        }
+        finally
+        {
+            _bus.Unsubscribe<EyePipelineEvents.GazeCalibrationSampleEvent>(OnGazeCalibrationSample);
+            lock (_sampleLock)
+                _pendingFrame = null;
+        }
     }
 
     public override void OnHmdPositionalData(HmdPositionalDataPacket positionalData)
@@ -184,19 +225,62 @@ public class GazeCaptureStep(IEyePipelineEventBus bus, TimeSpan time) : BasePosi
     public override void OnNewEyeFrame(EyePipelineEvents.NewTransformedFrameEvent frame)
     {
         if (!ShouldCollect)
+        {
+            lock (_sampleLock)
+                _pendingFrame = null;
             return;
+        }
+
+        Frame? added = null;
         if (_posDataTimer.Elapsed <= _posDataTimeout)
         {
             var images = frame.image.Split();
-            var f = PositionalBinCollector.AddFrame(images[1], images[0]);
-            if (f is not null)
+            try
             {
-                f.Header = f.Header with
+                added = PositionalBinCollector.AddFrame(images[1], images[0]);
+            }
+            finally
+            {
+                foreach (var image in images)
+                    image.Dispose();
+            }
+
+            if (added is not null)
+            {
+                added.Header = added.Header with
                 {
                     RoutineLeftLid = 1,
                     RoutineRightLid = 1,
                 };
             }
+        }
+
+        // The calibration sample event for this same frame is published just
+        // after inference; pair it with this header.
+        lock (_sampleLock)
+            _pendingFrame = added;
+    }
+
+    private void OnGazeCalibrationSample(EyePipelineEvents.GazeCalibrationSampleEvent sample)
+    {
+        Frame? frame;
+        lock (_sampleLock)
+        {
+            frame = _pendingFrame;
+            _pendingFrame = null;
+            if (frame is null)
+                return;
+
+            _samples.Add(new GazeCalibrationSample(
+                sample.Expressions,
+                new[]
+                {
+                    frame.Header.LeftEyePitch,
+                    frame.Header.LeftEyeYaw,
+                    frame.Header.RightEyePitch,
+                    frame.Header.RightEyeYaw
+                },
+                (ulong)_sampleClock.ElapsedMilliseconds));
         }
     }
 }
@@ -350,10 +434,24 @@ public class EyeCalibration(
     EyeCaptureStepFactory eyeCaptureStepFactory,
     ITrainerService trainer,
     ProcessingLoopService processingLoop,
-    IEyePipelineEventBus eyePipelineEventBus)
+    IEyePipelineEventBus eyePipelineEventBus,
+    GazeCalibrationService gazeCalibration,
+    EyePipelineManager eyePipelineManager,
+    ILocalSettingsService localSettings,
+    ILogger<AffineGazeCalibrationStep> affineLogger)
 {
+    /// <summary>
+    /// Set by the active calibration routine. False means the affine path was
+    /// used and no new ONNX model should be moved into the model directory.
+    /// </summary>
+    public bool LastCalibrationTrainedModel { get; private set; }
+
+    private bool UseAffineGazeCalibration =>
+        localSettings.ReadSetting("AppSettings_UseAffineGazeCalibration", true);
+
     public IEnumerable<ICalibrationStep> BasicAllCalibration()
     {
+        LastCalibrationTrainedModel = true;
         List<ICalibrationStep> steps =
         [
             new BaseTutorialStep("gazetutorial"),
@@ -393,6 +491,7 @@ public class EyeCalibration(
 
     public IEnumerable<ICalibrationStep> BasicAllCalibrationQuick()
     {
+        LastCalibrationTrainedModel = true;
         List<ICalibrationStep> steps =
         [
             new BaseTutorialStep("gazetutorialshort", TimeSpan.FromSeconds(5)),
@@ -430,22 +529,45 @@ public class EyeCalibration(
 
     public IEnumerable<ICalibrationStep> GazeCalibration()
     {
-        List<ICalibrationStep> steps =
+        var gazeStep = new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(30));
+        var trainerStep = new TrainerCalibrationStep(trainer, processingLoop);
+        var mergeInputs = File.Exists(Path.Combine(Utils.ModelDataDirectory, "blink.bin"))
+            ? new[] { "gaze.bin", "blink.bin" }
+            : new[] { "gaze.bin" };
+
+        if (!UseAffineGazeCalibration)
+        {
+            LastCalibrationTrainedModel = true;
+            return
+            [
+                new BaseTutorialStep("gazetutorialshort", TimeSpan.FromSeconds(5)),
+                gazeStep,
+                new MergeBinsStep(mergeInputs),
+                trainerStep,
+                new CommandDispatchStep("close")
+            ];
+        }
+
+        LastCalibrationTrainedModel = false;
+        return
         [
             new BaseTutorialStep("gazetutorialshort", TimeSpan.FromSeconds(5)),
-            new GazeCaptureStep(eyePipelineEventBus),
-
-            new MergeBinsStep("gaze.bin", "blink.bin"),
-            new TrainerCalibrationStep(trainer, processingLoop),
+            gazeStep,
+            new MergeBinsStep(mergeInputs),
+            new AffineGazeCalibrationStep(
+                gazeStep.GetSamples,
+                () => eyePipelineManager.CurrentEyeModelHash,
+                gazeCalibration,
+                (dispatcher, ct) => trainerStep.ExecuteAsync(dispatcher, ct),
+                trained => LastCalibrationTrainedModel = trained,
+                affineLogger),
             new CommandDispatchStep("close")
-
         ];
-
-        return steps;
     }
 
     public IEnumerable<ICalibrationStep> BlinkCalibration()
     {
+        LastCalibrationTrainedModel = true;
         List<ICalibrationStep> steps =
         [
             new BaseTutorialStep("blinktutorial", TimeSpan.FromSeconds(4)),

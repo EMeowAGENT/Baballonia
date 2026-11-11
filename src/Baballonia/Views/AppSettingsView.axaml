@@ -330,6 +330,12 @@
           SettingToggled="{Binding AutoCalibrationEnabled, Mode=TwoWay}" />
 
       <controls:SettingsToggle
+          Title="Fast Gaze Calibration"
+          Description="Fit a small per-user correction instead of retraining the eye model. Turn off to force a full retrain."
+          IconPath="TopSpeedRegular"
+          SettingToggled="{Binding UseAffineGazeCalibration, Mode=TwoWay}" />
+
+      <controls:SettingsToggle
           Title="{x:Static assets:Resources.Settings_GPU_Header}"
           Description="{x:Static assets:Resources.Settings_GPU_Description}"
           IconPath="TopSpeedRegular"
