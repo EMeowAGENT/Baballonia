@@ -11,12 +11,25 @@ public class OneEuroFilter : IFilter
     private float[] dxPrev;
     private DateTime tPrev;
     public OneEuroFilter(float[] x0, float minCutoff = 1.0f, float beta = 0.0f)
+        : this(x0, CreateFilledArray(x0.Length, minCutoff), CreateFilledArray(x0.Length, beta))
     {
+    }
+
+    /// <summary>
+    /// Per-channel variant. <paramref name="minCutoff"/> and <paramref name="beta"/>
+    /// must have the same length as <paramref name="x0"/>; this lets the eye pipeline
+    /// use a faster cutoff for gaze and a smoother one for eyelids.
+    /// </summary>
+    public OneEuroFilter(float[] x0, float[] minCutoff, float[] beta)
+    {
+        if (minCutoff.Length != x0.Length || beta.Length != x0.Length)
+            throw new ArgumentException("Per-channel filter arrays must match the input length.");
+
         float dx0 = 0.0f;
         float dCutoff = 1.0f;
         int length = x0.Length;
-        this.minCutoff = CreateFilledArray(length, minCutoff);
-        this.beta = CreateFilledArray(length, beta);
+        this.minCutoff = (float[])minCutoff.Clone();
+        this.beta = (float[])beta.Clone();
         this.dCutoff = CreateFilledArray(length, dCutoff);
         // Previous values.
         this.xPrev = (float[])x0.Clone();
@@ -68,7 +81,7 @@ public class OneEuroFilter : IFilter
         return xHat;
     }
 
-    private float[] CreateFilledArray(int length, float value)
+    private static float[] CreateFilledArray(int length, float value)
     {
         float[] arr = new float[length];
         for (int i = 0; i < length; i++) arr[i] = value;

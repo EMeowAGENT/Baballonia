@@ -129,21 +129,37 @@ public class EyePipelineManager
 
     public void LoadFilter()
     {
-        var enabled = _localSettings.ReadSetting<bool>("AppSettings_OneEuroEnabled");
-        var cutoff = _localSettings.ReadSetting<float>("AppSettings_OneEuroMinFreqCutoff");
-        var speedCutoff = _localSettings.ReadSetting<float>("AppSettings_OneEuroSpeedCutoff");
+        var enabled = _localSettings.ReadSetting("AppSettings_OneEuroEnabled", true);
+        var cutoff = _localSettings.ReadSetting("AppSettings_OneEuroMinFreqCutoff", 0.5f);
+        var speedCutoff = _localSettings.ReadSetting("AppSettings_OneEuroSpeedCutoff", 3f);
 
         if (!enabled)
+        {
+            _pipeline.Filter = null;
             return;
+        }
+
+        // Gaze needs to follow saccades, while the eyelid channels benefit from
+        // more smoothing. Keep the existing global setting for the lids and give
+        // the four gaze channels a faster default cutoff (tunable via settings).
+        var gazeCutoff = _localSettings.ReadSetting("AppSettings_EyeOneEuroGazeMinFreqCutoff",
+            Math.Max(cutoff, 4f));
+        var gazeBeta = _localSettings.ReadSetting("AppSettings_EyeOneEuroGazeSpeedCutoff",
+            Math.Max(speedCutoff, 2f));
 
         var eyeArray = new float[Utils.EyeRawExpressions];
-        var eyeFilter = new OneEuroFilter(
-            eyeArray,
-            minCutoff: cutoff,
-            beta: speedCutoff
-        );
+        var minCutoffs = new[]
+        {
+            gazeCutoff, gazeCutoff, cutoff,
+            gazeCutoff, gazeCutoff, cutoff
+        };
+        var betas = new[]
+        {
+            gazeBeta, gazeBeta, speedCutoff,
+            gazeBeta, gazeBeta, speedCutoff
+        };
 
-        _pipeline.Filter = eyeFilter;
+        _pipeline.Filter = new OneEuroFilter(eyeArray, minCutoffs, betas);
     }
 
     public void LoadEyeStabilization()

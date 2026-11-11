@@ -44,6 +44,20 @@ public partial class AppSettingsViewModel : ViewModelBase
     [property: SavedSetting("AppSettings_OneEuroSpeedCutoff", 3f)]
     private float _oneEuroSpeedCutoff;
 
+    /// <summary>
+    /// Minimum cutoff for the four eye-gaze channels. A higher value makes gaze
+    /// follow saccades faster at the cost of slightly more jitter. The eyelid
+    /// channels keep using <see cref="OneEuroMinFreqCutoff"/>.
+    /// </summary>
+    [ObservableProperty]
+    [property: SavedSetting("AppSettings_EyeOneEuroGazeMinFreqCutoff", 4f)]
+    private float _eyeOneEuroGazeMinFreqCutoff;
+
+    /// <summary>Speed coefficient for the four eye-gaze channels.</summary>
+    [ObservableProperty]
+    [property: SavedSetting("AppSettings_EyeOneEuroGazeSpeedCutoff", 2f)]
+    private float _eyeOneEuroGazeSpeedCutoff;
+
     [ObservableProperty]
     [property: SavedSetting("AppSettings_UseDFR", false)]
     private bool _useDFR;
