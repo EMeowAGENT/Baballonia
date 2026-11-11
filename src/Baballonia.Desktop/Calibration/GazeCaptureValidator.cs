@@ -40,7 +40,7 @@ public sealed record GazeCaptureQuality(
                 problems.Add($"pitch span {PitchSpan:F1}° (need at least {MinimumSpanDegrees:F0}°)");
 
             return "Gaze capture quality is too low: " + string.Join("; ", problems) +
-                   ". Keep your head still, follow the target with your eyes for the whole capture, and try again.";
+                   ". Keep your eyes on the target and move your head smoothly through the full range during the whole capture, then try again.";
         }
     }
 }

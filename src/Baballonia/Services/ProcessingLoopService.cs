@@ -360,23 +360,32 @@ public class ProcessingLoopService : IDisposable
             _cts.Cancel();
         }
 
-        try
+        var completed = false;
+        if (_workerThreadId != Environment.CurrentManagedThreadId)
         {
-            _workerTask.Wait(TimeSpan.FromSeconds(2));
+            try
+            {
+                completed = _workerTask.Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (AggregateException)
+            {
+                // Cancellation during shutdown is expected.
+            }
         }
-        catch (AggregateException)
+
+        if (!completed && !_workerTask.IsCompleted)
         {
-            // Cancellation during shutdown is expected.
+            // A frame is still running. Do not dispose the video sources out
+            // from under the worker; the process is shutting down anyway.
+            _logger.LogWarning("Processing worker did not stop within 5s; leaving video sources to process teardown");
+            return;
         }
 
         _faceProcessingPipeline.VideoSource?.Dispose();
         _eyeProcessingPipeline.VideoSource?.Dispose();
 
-        if (_workerTask.IsCompleted)
-        {
-            _cts.Dispose();
-            _runSignal.Dispose();
-            _iterationCompleted.Dispose();
-        }
+        _cts.Dispose();
+        _runSignal.Dispose();
+        _iterationCompleted.Dispose();
     }
 }

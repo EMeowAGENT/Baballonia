@@ -199,7 +199,8 @@ public static class CaptureBin
     }
 
     private static byte[]? ReadBytes(Stream s, int length)
-    {        if (length == 0) return [];
+    {
+        if (length == 0) return [];
         var data = new byte[length];
         int total = 0;
         while (total < length)

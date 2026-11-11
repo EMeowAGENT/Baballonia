@@ -512,14 +512,42 @@ public class EyeCalibration(
             lid: 0
         );
 
+    private void AddGazeCalibrationSteps(List<ICalibrationStep> steps, GazeCaptureStep gazeStep)
+    {
+        // Gaze-only calibration must not mix blink frames into the gaze model;
+        // the trainer reuses a cached blink submodel for export when needed.
+        steps.Add(new MergeBinsStep("gaze.bin"));
+
+        if (UseAffineGazeCalibration)
+        {
+            LastCalibrationTrainedModel = false;
+            var fallbackTrainer = new TrainerCalibrationStep(
+                trainer, processingLoop, CreateTrainerOptions("gaze"));
+            steps.Add(new AffineGazeCalibrationStep(
+                gazeStep.GetSamples,
+                () => eyePipelineManager.CurrentEyeModelHash,
+                gazeCalibration,
+                (dispatcher, ct) => fallbackTrainer.ExecuteAsync(dispatcher, ct),
+                trained => LastCalibrationTrainedModel = trained,
+                affineLogger));
+        }
+        else
+        {
+            LastCalibrationTrainedModel = true;
+            steps.Add(new TrainerCalibrationStep(
+                trainer, processingLoop, CreateTrainerOptions("gaze")));
+        }
+    }
+
     public IEnumerable<ICalibrationStep> BasicAllCalibration()
     {
         LastCalibrationTrainedModel = true;
         var pfldEnabled = IsPfldEnabled();
+        var gazeStep = new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(45));
         List<ICalibrationStep> steps =
         [
             new BaseTutorialStep("gazetutorialshort", ShortTutorial),
-            new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(45)),
+            gazeStep,
             new ValidateGazeCaptureStep(),
         ];
 
@@ -527,9 +555,7 @@ public class EyeCalibration(
         {
             // PFLD owns the eyelid channels at runtime, so blink samples would
             // only spend capture time and produce an unused blink submodel.
-            steps.Add(new MergeBinsStep("gaze.bin"));
-            steps.Add(new TrainerCalibrationStep(trainer, processingLoop,
-                CreateTrainerOptions("gaze")));
+            AddGazeCalibrationSteps(steps, gazeStep);
         }
         else
         {
@@ -548,18 +574,17 @@ public class EyeCalibration(
     {
         LastCalibrationTrainedModel = true;
         var pfldEnabled = IsPfldEnabled();
+        var gazeStep = new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(20));
         List<ICalibrationStep> steps =
         [
             new BaseTutorialStep("gazetutorialshort", ShortTutorial),
-            new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(20)),
+            gazeStep,
             new ValidateGazeCaptureStep(),
         ];
 
         if (pfldEnabled)
         {
-            steps.Add(new MergeBinsStep("gaze.bin"));
-            steps.Add(new TrainerCalibrationStep(trainer, processingLoop,
-                CreateTrainerOptions("gaze")));
+            AddGazeCalibrationSteps(steps, gazeStep);
         }
         else
         {
@@ -576,43 +601,18 @@ public class EyeCalibration(
 
     public IEnumerable<ICalibrationStep> GazeCalibration()
     {
+        LastCalibrationTrainedModel = true;
         var gazeStep = new GazeCaptureStep(eyePipelineEventBus, TimeSpan.FromSeconds(30));
-        var trainerStep = new TrainerCalibrationStep(
-            trainer, processingLoop, CreateTrainerOptions("gaze"));
-
-        if (!UseAffineGazeCalibration)
-        {
-            LastCalibrationTrainedModel = true;
-            return
-            [
-                new BaseTutorialStep("gazetutorialshort", ShortTutorial),
-                gazeStep,
-                new ValidateGazeCaptureStep(),
-
-                // Gaze-only calibration must not mix blink frames into the gaze
-                // model; the trainer reuses a cached blink submodel for export.
-                new MergeBinsStep("gaze.bin"),
-                trainerStep,
-                new CommandDispatchStep("close")
-            ];
-        }
-
-        LastCalibrationTrainedModel = false;
-        return
+        List<ICalibrationStep> steps =
         [
             new BaseTutorialStep("gazetutorialshort", ShortTutorial),
             gazeStep,
-            new ValidateGazeCaptureStep(),
-            new MergeBinsStep("gaze.bin"),
-            new AffineGazeCalibrationStep(
-                gazeStep.GetSamples,
-                () => eyePipelineManager.CurrentEyeModelHash,
-                gazeCalibration,
-                (dispatcher, ct) => trainerStep.ExecuteAsync(dispatcher, ct),
-                trained => LastCalibrationTrainedModel = trained,
-                affineLogger),
-            new CommandDispatchStep("close")
+            new ValidateGazeCaptureStep()
         ];
+
+        AddGazeCalibrationSteps(steps, gazeStep);
+        steps.Add(new CommandDispatchStep("close"));
+        return steps;
     }
 
     public IEnumerable<ICalibrationStep> BlinkCalibration()

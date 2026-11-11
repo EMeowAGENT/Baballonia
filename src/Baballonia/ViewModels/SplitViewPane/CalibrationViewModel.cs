@@ -368,7 +368,7 @@ public partial class CalibrationViewModel : ViewModelBase, IDisposable
 
     public void Dispose()
     {
-        // _processingLoopService.ExpressionUpdateEvent -= ExpressionUpdateHandler;
+        _processingLoopService.ExpressionChangeEvent -= ExpressionUpdateHandler;
         _calibrationService.AutoCalibrationEnabledChanged -= OnAutoCalibrationEnabledChanged;
         _eyelidCalibrationCts?.Cancel();
         _eyelidCalibrationCts?.Dispose();
