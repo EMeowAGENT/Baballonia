@@ -4,7 +4,7 @@
 #   BUILDDIR="$HOME/build/baballonia" makepkg -si
 
 pkgname=baballonia-git
-pkgver=r0.0000000
+pkgver=r653.c8ae1c5
 pkgrel=1
 pkgdesc="Cross-platform, hardware-agnostic XR eye and face tracking (personal Linux fork)"
 arch=('x86_64')
@@ -78,6 +78,8 @@ package() {
     install -d "$pkgdir/opt/$pkgname/Calibration/Linux/Trainer/runtime"
     install -Dm644 "$srcdir/$pkgname/trainer/main.py" \
         "$pkgdir/opt/$pkgname/Calibration/Linux/Trainer/runtime/main.py"
+    install -Dm644 "$srcdir/$pkgname/trainer/frame_inputs.py" \
+        "$pkgdir/opt/$pkgname/Calibration/Linux/Trainer/runtime/frame_inputs.py"
     install -Dm644 "$srcdir/$pkgname/trainer/models.py" \
         "$pkgdir/opt/$pkgname/Calibration/Linux/Trainer/runtime/models.py"
     install -Dm644 "$srcdir/$pkgname/trainer/trainer_distsampler.py" \

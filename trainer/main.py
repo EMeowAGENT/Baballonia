@@ -27,6 +27,7 @@ from torch.utils.data import Dataset, DataLoader
 from torch.optim.lr_scheduler import LambdaLR, CosineAnnealingLR
 
 from trainer_distsampler import read_capture_file
+from frame_inputs import jpeg_triplet
 
 from models import MicroChad, MultiInputMergedMicroChad
 import torch.nn.functional as F
@@ -243,11 +244,6 @@ def split_capture(frames, holdout_fraction=HOLDOUT_FRACTION):
     cut = int(len(ordered) * (1.0 - holdout_fraction))
     cut = max(1, min(len(ordered) - 1, cut))
     return ordered[:cut], ordered[cut:]
-
-
-def jpeg_triplet(frame, side):
-    index = 1 if side == "left" else 2
-    return [frame[1], frame[4][2][index], frame[4][1][index], frame[4][0][index]]
 
 
 def classify_frame(kind, frame, allow_any_good=False):
