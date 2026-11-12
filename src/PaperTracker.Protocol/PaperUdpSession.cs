@@ -35,6 +35,9 @@ public sealed class PaperUdpSession : IDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Thread _thread;
     private readonly object _gate = new();
+    private readonly object _announceGate = new();
+    private readonly PaperDiscoverer _discoverer;
+    private readonly Timer _announceTimer;
     private int _references;
     private int _disposed;
 
@@ -76,12 +79,21 @@ public sealed class PaperUdpSession : IDisposable
                 "or choose a different port in the camera address.", ex);
         }
 
+        _discoverer = new PaperDiscoverer(_logger);
         _thread = new Thread(ReceiveLoop)
         {
             IsBackground = true,
             Name = $"PaperTrackerUDP:{port}",
         };
         _thread.Start();
+        // The headset repeats its hint roughly once per second, but UDP
+        // broadcasts are lossy. Re-announce recent hints once per second for a
+        // few seconds so a single dropped reply does not strand the app.
+        _announceTimer = new Timer(
+            _ => RepeatAnnounces(),
+            null,
+            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(1));
         _logger.LogInformation("PaperTracker UDP listening on {Host}:{Port}", bindHost, port);
     }
 
@@ -153,7 +165,8 @@ public sealed class PaperUdpSession : IDisposable
 
                 if (span[0] == (byte)'{')
                 {
-                    continue; // lan_network_hint broadcast; we answer probes instead
+                    HandleDiscovery(span, remote, packetInfo.Interface);
+                    continue;
                 }
 
                 if (!PaperPacket.TryParse(span, out var packet))
@@ -182,6 +195,9 @@ public sealed class PaperUdpSession : IDisposable
 
     private void SendAck(EndPoint remote, IPPacketInformation packetInfo)
     {
+        if (remote is not IPEndPoint peer)
+            return;
+
         var now = DateTimeOffset.UtcNow;
         if (_lastAck.TryGetValue(remote, out var last) && now - last < TimeSpan.FromMilliseconds(150))
         {
@@ -196,11 +212,10 @@ public sealed class PaperUdpSession : IDisposable
             // would otherwise pick a source address from the routing table,
             // which is wrong on multi-homed hosts (VPN, several NICs).
             if (OperatingSystem.IsLinux() &&
-                remote is IPEndPoint { AddressFamily: AddressFamily.InterNetwork } ep &&
                 packetInfo.Address is { AddressFamily: AddressFamily.InterNetwork } local &&
                 !local.Equals(IPAddress.Any))
             {
-                if (SendWithPacketInfo(ep, local, packetInfo.Interface))
+                if (SendWithPacketInfo(AckBytes, peer, local, packetInfo.Interface))
                     return;
             }
 
@@ -209,6 +224,116 @@ public sealed class PaperUdpSession : IDisposable
         catch (SocketException ex)
         {
             _logger.LogDebug(ex, "PaperTracker ACK failed to {Remote}", remote);
+        }
+    }
+
+    /// <summary>
+    /// Handles the headset's <c>lan_network_hint</c> broadcast and answers it
+    /// with a <c>lan_announce</c> so the app can find this machine by itself.
+    /// </summary>
+    private void HandleDiscovery(ReadOnlySpan<byte> datagram, EndPoint remote, int interfaceIndex)
+    {
+        if (remote is not IPEndPoint peer)
+            return;
+
+        byte[]? announce;
+        try
+        {
+            announce = _discoverer.Feed(datagram, peer, interfaceIndex);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "PaperTracker LAN discovery failed for {Remote}", remote);
+            return;
+        }
+
+        if (announce is not null)
+            SendPayload(announce, peer, interfaceIndex);
+    }
+
+    /// <summary>
+    /// Sends a datagram back through the interface the request arrived on. A
+    /// broadcast hint reports the broadcast address in <c>IPPacketInformation</c>,
+    /// so the source must come from the interface table instead.
+    /// </summary>
+    private void SendPayload(byte[] payload, IPEndPoint remote, int interfaceIndex)
+    {
+        try
+        {
+            if (TryGetInterfaceAddress(interfaceIndex, out var local) &&
+                SendWithPacketInfo(payload, remote, local, interfaceIndex))
+            {
+                return;
+            }
+
+            _socket.SendTo(payload, remote);
+        }
+        catch (SocketException ex)
+        {
+            _logger.LogDebug(ex, "PaperTracker send to {Remote} failed", remote);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Shutting down.
+        }
+    }
+
+    private bool TryGetInterfaceAddress(int interfaceIndex, out IPAddress address)
+    {
+        if (interfaceIndex > 0)
+        {
+            foreach (var networkInterface in _discoverer.Interfaces)
+            {
+                if (networkInterface.Index != interfaceIndex)
+                    continue;
+
+                address = networkInterface.Address;
+                return true;
+            }
+        }
+
+        address = IPAddress.Any;
+        return false;
+    }
+
+    /// <summary>Re-announces recent hints once per second until they age out.</summary>
+    private void RepeatAnnounces()
+    {
+        if (_cts.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+            return;
+
+        if (!Monitor.TryEnter(_announceGate))
+            return;
+
+        try
+        {
+            foreach (var pending in _discoverer.FreshHints())
+            {
+                var announce = _discoverer.Build(pending.Hint, pending.Remote.Address);
+                SendPayload(announce, pending.Remote, pending.InterfaceIndex);
+
+                // The app also listens on the discovery port, so a subnet
+                // broadcast can rescue a lost unicast reply.
+                foreach (var networkInterface in _discoverer.Interfaces)
+                {
+                    if (networkInterface.Broadcast is null ||
+                        !networkInterface.Contains(pending.Remote.Address))
+                    {
+                        continue;
+                    }
+
+                    SendPayload(announce, new IPEndPoint(networkInterface.Broadcast, Port),
+                        networkInterface.Index);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "PaperTracker LAN re-announce failed");
+        }
+        finally
+        {
+            Monitor.Exit(_announceGate);
         }
     }
 
@@ -268,7 +393,7 @@ public sealed class PaperUdpSession : IDisposable
     /// arrived on. This is what keeps the headset's connect()ed UDP socket
     /// happy on machines with more than one IPv4 address.
     /// </summary>
-    private bool SendWithPacketInfo(IPEndPoint remote, IPAddress localAddress, int interfaceIndex)
+    private bool SendWithPacketInfo(byte[] payload, IPEndPoint remote, IPAddress localAddress, int interfaceIndex)
     {
         var remoteBytes = remote.Address.GetAddressBytes();
         var localBytes = localAddress.GetAddressBytes();
@@ -286,17 +411,17 @@ public sealed class PaperUdpSession : IDisposable
 
         var destination = Marshal.AllocHGlobal(Marshal.SizeOf<SockAddrIn>());
         var iovStorage = Marshal.AllocHGlobal(Marshal.SizeOf<IoVec>());
-        var payload = Marshal.AllocHGlobal(AckBytes.Length);
+        var payloadStorage = Marshal.AllocHGlobal(payload.Length);
         var control = Marshal.AllocHGlobal(CmsgSpace);
         try
         {
             Marshal.StructureToPtr(address, destination, false);
-            Marshal.Copy(AckBytes, 0, payload, AckBytes.Length);
+            Marshal.Copy(payload, 0, payloadStorage, payload.Length);
 
             var iov = new IoVec
             {
-                iov_base = payload,
-                iov_len = (UIntPtr)AckBytes.Length
+                iov_base = payloadStorage,
+                iov_len = (UIntPtr)payload.Length
             };
             Marshal.StructureToPtr(iov, iovStorage, false);
 
@@ -324,7 +449,7 @@ public sealed class PaperUdpSession : IDisposable
             };
 
             var sent = sendmsg((int)_socket.Handle, ref msg, 0);
-            if (sent == AckBytes.Length)
+            if (sent == payload.Length)
                 return true;
 
             _logger.LogDebug("PaperTracker sendmsg(IP_PKTINFO) failed: errno={Errno}",
@@ -339,7 +464,7 @@ public sealed class PaperUdpSession : IDisposable
         finally
         {
             Marshal.FreeHGlobal(control);
-            Marshal.FreeHGlobal(payload);
+            Marshal.FreeHGlobal(payloadStorage);
             Marshal.FreeHGlobal(iovStorage);
             Marshal.FreeHGlobal(destination);
         }
@@ -456,6 +581,7 @@ public sealed class PaperUdpSession : IDisposable
             return;
 
         _cts.Cancel();
+        _announceTimer.Dispose();
         _socket.Dispose();
         _thread.Join(TimeSpan.FromSeconds(2));
         _cts.Dispose();
