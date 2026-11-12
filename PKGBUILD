@@ -1,10 +1,10 @@
 # Maintainer: EMeowAGENT <ccendercatcc@gmail.com>
 # Personal rolling fork of Project-Babble/Baballonia for Arch Linux.
 # Build artifacts are intentionally kept out of this repository; use:
-#   BUILDDIR="$HOME/build/baballonia" makepkg -si
+#   BUILDDIR="$(pwd)/build/baballonia" makepkg -si
 
 pkgname=baballonia-git
-pkgver=r653.c8ae1c5
+pkgver=r655.b67dd6d
 pkgrel=1
 pkgdesc="Cross-platform, hardware-agnostic XR eye and face tracking (personal Linux fork)"
 arch=('x86_64')
