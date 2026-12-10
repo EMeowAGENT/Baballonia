@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Baballonia.Assets;
 using Baballonia.Contracts;
+using Baballonia.PaperTrackerCapture;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 
@@ -252,8 +253,13 @@ public sealed class DesktopDeviceEnumerator(ILogger<DesktopDeviceEnumerator> log
                 var ports = Directory.GetFiles("/dev", "ttyACM*")
                     .Concat(Directory.GetFiles("/dev", "ttyUSB*"))
                     .Distinct();
+                var paperPorts = PaperUsbDevice.Discover().Select(device => device.PortName).ToHashSet();
                 foreach (var port in ports)
                 {
+                    // PaperTracker CDC data is not the generic Babble serial format.
+                    // Add it under its own backend instead of exposing a misleading entry.
+                    if (paperPorts.Contains(port))
+                        continue;
                     EnsureUniqueKey(cameraDict, $"Serial Device {Path.GetFileName(port)}", port);
                 }
             }
@@ -274,6 +280,15 @@ public sealed class DesktopDeviceEnumerator(ILogger<DesktopDeviceEnumerator> log
 
     private void AddPaperTrackerDevices(Dictionary<string, string> cameraDict)
     {
+        var usbDevices = PaperUsbDevice.Discover();
+        foreach (var device in usbDevices)
+        {
+            string path = usbDevices.Count(other => other.Slot == device.Slot) == 1
+                ? $"/{device.Role}"
+                : device.PortName;
+            EnsureUniqueKey(cameraDict, device.DisplayName, $"paperusb://{path}");
+        }
+
         // PaperTracker's Android bridge sends face/left/right streams to one
         // UDP port (45454 by default). These entries let the user pick a slot
         // directly instead of typing a paperudp:// URL.

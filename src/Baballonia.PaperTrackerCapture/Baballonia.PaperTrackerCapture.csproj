@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Baballonia.SDK\Baballonia.SDK.csproj" />
     <ProjectReference Include="..\PaperTracker.Protocol\PaperTracker.Protocol.csproj" />
+    <PackageReference Include="System.IO.Ports" Version="10.0.4" />
   </ItemGroup>
 
   <ItemGroup>

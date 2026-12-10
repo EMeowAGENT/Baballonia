@@ -64,10 +64,14 @@ public class SingleCameraSourceFactory
     {
         var factories = _platformConnector.GetCaptureFactories();
 
-        if (address.StartsWith("paperudp://", StringComparison.OrdinalIgnoreCase))
+        if (address.StartsWith("paperudp://", StringComparison.OrdinalIgnoreCase) ||
+            address.StartsWith("paperusb://", StringComparison.OrdinalIgnoreCase))
         {
+            string providerName = address.StartsWith("paperusb://", StringComparison.OrdinalIgnoreCase)
+                ? "PaperTracker USB"
+                : "PaperTracker UDP";
             var paper = factories.FirstOrDefault(factory =>
-                factory.CanConnect(address) && factory.GetProviderName() == "PaperTracker UDP");
+                factory.CanConnect(address) && factory.GetProviderName() == providerName);
             if (paper != null)
                 return paper;
         }
@@ -111,10 +115,10 @@ public class SingleCameraSourceFactory
             }
 
             Stopwatch sw = Stopwatch.StartNew();
-            // PaperTracker only starts streaming after the headset's next
-            // probe (~2.5 s) and the ACK; give it a little more room than a
-            // local camera while avoiding a permanently stuck start.
-            var timeout = providerName == "PaperTracker UDP"
+            // PaperTracker UDP waits for the headset's next probe and ACK;
+            // USB may ignore the first wake while its CDC interface initializes.
+            // Allow both transports extra time without a permanently stuck start.
+            var timeout = providerName is "PaperTracker UDP" or "PaperTracker USB"
                 ? TimeSpan.FromSeconds(30)
                 : TimeSpan.FromSeconds(13);
             while (sw.Elapsed < timeout)

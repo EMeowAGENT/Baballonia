@@ -7,11 +7,12 @@ using PaperTracker.Protocol;
 namespace Baballonia.PaperTrackerCapture;
 
 /// <summary>
-/// Baballonia capture source backed by the PaperTracker UDP stream.
+/// Baballonia capture source backed by a PaperTracker UDP or USB stream.
 /// Address form: paperudp://0.0.0.0:45454/face  (also /left and /right)
+/// or paperusb:///face (also /left and /right, or an explicit /dev/ttyACM*).
 /// </summary>
 /// <remarks>
-/// The UDP session invokes subscribers on its single receive thread, so <see cref="OnFrame"/>
+/// The transport invokes subscribers on its receive thread, so <see cref="OnFrame"/>
 /// only publishes the frame to a one-slot channel. JPEG decoding runs on a dedicated worker
 /// (LongRunning task), which keeps packet reassembly and ACKs responsive when face/left/right
 /// arrive at 30 fps each. Frames are decoded newest-first; when the decoder lags, the oldest
@@ -28,9 +29,11 @@ public sealed class PaperTrackerCapture : Capture
     private readonly string _bindHost;
     private readonly int _port;
     private readonly int _slot;
+    private readonly PaperUsbAddress? _usbAddress;
     private readonly object _lifecycleGate = new();
 
     private PaperUdpSession? _session;
+    private PaperUsbSession? _usbSession;
     private IDisposable? _subscription;
     private LatestFrameChannel<PaperFrame>? _queue;
     private CancellationTokenSource? _decodeCts;
@@ -45,10 +48,19 @@ public sealed class PaperTrackerCapture : Capture
     public PaperTrackerCapture(string source, ILogger logger) : base(source, logger)
     {
         _logger = logger;
-        var (bindHost, port, slot) = ParseAddress(source);
-        _bindHost = bindHost;
-        _port = port;
-        _slot = slot;
+        if (source.StartsWith("paperusb://", StringComparison.OrdinalIgnoreCase))
+        {
+            _usbAddress = PaperUsbAddress.Parse(source);
+            _slot = _usbAddress.Slot;
+            _bindHost = "";
+        }
+        else
+        {
+            var (bindHost, port, slot) = ParseAddress(source);
+            _bindHost = bindHost;
+            _port = port;
+            _slot = slot;
+        }
     }
 
     public long DecodedFrames => Interlocked.Read(ref _decoded);
@@ -97,7 +109,7 @@ public sealed class PaperTrackerCapture : Capture
     {
         lock (_lifecycleGate)
         {
-            if (_subscription != null)
+            if (_subscription != null || _usbSession != null)
                 return Task.FromResult(IsReady);
 
             return Task.FromResult(StartCaptureLocked());
@@ -110,7 +122,6 @@ public sealed class PaperTrackerCapture : Capture
         var cts = new CancellationTokenSource();
         try
         {
-            _session = PaperUdpSession.Acquire(_bindHost, _port, _logger);
             _queue = queue;
             _decodeCts = cts;
             _decodeWorker = Task.Factory.StartNew(
@@ -119,7 +130,13 @@ public sealed class PaperTrackerCapture : Capture
                     TaskCreationOptions.LongRunning,
                     TaskScheduler.Default)
                 .Unwrap();
-            _subscription = _session.Subscribe(_slot, OnFrame);
+            if (_usbAddress is not null)
+                _usbSession = new PaperUsbSession(_usbAddress, _logger, OnFrame);
+            else
+            {
+                _session = PaperUdpSession.Acquire(_bindHost, _port, _logger);
+                _subscription = _session.Subscribe(_slot, OnFrame);
+            }
             IsReady = true;
             _logger.LogInformation(
                 "PaperTracker capture started: {Source} (slot {Slot})", Source, _slot);
@@ -134,6 +151,8 @@ public sealed class PaperTrackerCapture : Capture
             var worker = _decodeWorker;
             _subscription?.Dispose();
             _subscription = null;
+            _usbSession?.Dispose();
+            _usbSession = null;
             _queue = null;
             _decodeCts = null;
             _decodeWorker = null;
@@ -157,6 +176,7 @@ public sealed class PaperTrackerCapture : Capture
         CancellationTokenSource? cts;
         Task? worker;
         PaperUdpSession? session;
+        PaperUsbSession? usbSession;
 
         lock (_lifecycleGate)
         {
@@ -165,12 +185,14 @@ public sealed class PaperTrackerCapture : Capture
             cts = _decodeCts;
             worker = _decodeWorker;
             session = _session;
+            usbSession = _usbSession;
 
             _subscription = null;
             _queue = null;
             _decodeCts = null;
             _decodeWorker = null;
             _session = null;
+            _usbSession = null;
             IsReady = false;
         }
 
@@ -178,6 +200,7 @@ public sealed class PaperTrackerCapture : Capture
         // snapshot taken by the receive loop may still call OnFrame once; that call sees
         // a closed (or detached) queue and is discarded.
         subscription?.Dispose();
+        usbSession?.Dispose();
         queue?.Complete();
 
         if (worker is not null && !worker.IsCompleted)
@@ -207,7 +230,7 @@ public sealed class PaperTrackerCapture : Capture
     }
 
     /// <summary>
-    /// Runs on the PaperTracker UDP receive thread. It must stay allocation-free apart
+    /// Runs on the PaperTracker transport receive thread. It must stay allocation-free apart
     /// from the frame hand-off: the JPEG is decoded by <see cref="DecodeLoopAsync"/>.
     /// </summary>
     private void OnFrame(PaperFrame frame)

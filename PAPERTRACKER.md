@@ -1,4 +1,92 @@
-# PaperTracker (native UDP) on Linux
+# PaperTracker (native USB / UDP) on Linux
+
+## Direct USB mode
+
+Connect the PaperTracker hardware (or its USB hub) directly to the PC. The
+headset app, official desktop client, `papertrackerd` and v4l2loopback are not
+needed. Close any other program using the tracker's serial ports first.
+
+Refresh the camera list and select:
+
+- `PaperTracker Face (USB)`
+- `PaperTracker Left Eye (USB)` / `PaperTracker Right Eye (USB)`
+
+The capture backend is **PaperTracker USB**, not **Serial Camera**. Although
+these devices expose CDC ACM serial ports, their framing is different from the
+generic Babble serial protocol.
+
+Auto-detection uses USB vendor `0425`, products `0001` (face), `0002` (left)
+and `0003` (right). It only reads sysfs; unrelated serial ports are not probed.
+The role addresses below resolve the current port at start and on reconnect,
+so `/dev/ttyACM*` renumbering does not change the saved camera role:
+
+```text
+paperusb:///face
+paperusb:///left
+paperusb:///right
+```
+
+An explicit port can also be selected, for example:
+
+```text
+paperusb:///dev/ttyACM3
+```
+
+When multiple devices have the same role, enumeration uses explicit ports
+instead of guessing. Explicit port addresses do not follow renumbering.
+
+The default wake requests **`L=50` for face, left eye and right eye**, including
+explicit serial-port addresses. A custom address may override this with a
+value from 0 to 100, for example `paperusb:///left?light=10` or
+`paperusb:///face?light=0`. Check the returned `light` in the
+log. **Firmware may ignore this setting:** the tested H3-T1 face device
+reported `light=100` even with `L=0`. This is not an LED-off guarantee.
+This backend does not change saved frame-rate settings or send camera reset
+or firmware-update commands.
+
+The current account needs read/write access to the serial devices. On Arch,
+check the device permissions and membership of the `uucp` group. This backend
+does not elevate privileges or modify permissions.
+
+The reader retries the known wake command once per second, reconnects after
+disconnect/stall, and hands JPEGs to the same bounded newest-frame decoding
+worker used by UDP. USB and UDP can coexist; do not select the same physical
+USB device for two captures.
+
+### Verified USB wire format
+
+Verified on 2026-12-10 with H3-T1 (`3.1.0.0.23`), H4-T2 (`4.2.0.0.23`) and
+H4-T3 (`4.3.0.0.23`). All three returned 320×240 JPEGs. This does not establish
+compatibility with older framing or the 2026 Edition.
+
+- Serial configuration: 921600 baud, 8N1, no hardware handshake.
+- Opening may produce `\r\nTINYUSB_CDC_INIT_OK\r\n`; commands sent too early
+  can be ignored.
+- Wake: ASCII `WAKE,L=<0..100>,F=40\r\n`. The fixed `F=40` was recovered from
+  the official 7.4.0 client's command builder; its full semantics are not
+  assumed. Actual observed rates differed between face and eye devices.
+- Start magic: hex `DEADBEEFCAFEBABE1234567887654321` (16 bytes).
+- Outer header after magic: 18 bytes. The payload length is a little-endian
+  u32 at frame offset 22. Other header fields remain opaque.
+- Payload: `FTV2`, u32 LE JSON length, u32 LE JPEG length, UTF-8 JSON, JPEG.
+- End magic: hex `FF00FF00AA55AA5511223344EEDDCCBB` (16 bytes).
+
+The parser validates both lengths, both magics, JPEG SOI/EOI and a 1 MiB
+payload bound. Tests cover arbitrary read boundaries, startup text, combined
+frames, malformed lengths, corrupt frames and resynchronization. No
+proprietary model weights are needed or extracted.
+
+For an explicitly opted-in live test (opens all three connected devices,
+requests the default `L=50`, decodes without saving images, then stops and restarts):
+
+```bash
+BABALLONIA_TEST_PAPER_USB=1 dotnet test src/Baballonia.Tests \
+  -c Release --filter FullyQualifiedName~PaperUsbHardwareTests
+```
+
+Sources: locally available official 7.4.0 client and `~/paper/REPORT.md`
+(command leads), followed by direct USB experiments against the three devices.
+Official distribution: <https://www.papertracker.top/downloads>.
 
 This fork can receive the PaperTracker Android app directly over UDP. No
 v4l2loopback device and no `papertrackerd` process is needed for this path.
