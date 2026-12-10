@@ -171,6 +171,7 @@ public class PaperUsbTests
     [TestMethod]
     public void Discovery_IdentifiesRolesWithoutOpeningAnyDevice()
     {
+        Assert.AreEqual("PaperTracker.Protocol", typeof(PaperUsbDevice).Assembly.GetName().Name);
         if (!OperatingSystem.IsLinux())
         {
             Assert.Inconclusive("sysfs discovery is Linux-specific.");

@@ -2,9 +2,9 @@ using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
-using Baballonia.PaperTrackerCapture;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using PaperTracker.Protocol;
 using PaperCapture = Baballonia.PaperTrackerCapture.PaperTrackerCapture;
 
 namespace Baballonia.Tests.PaperTracker;

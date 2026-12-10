@@ -84,6 +84,16 @@ BABALLONIA_TEST_PAPER_USB=1 dotnet test src/Baballonia.Tests \
   -c Release --filter FullyQualifiedName~PaperUsbHardwareTests
 ```
 
+### Module deployment
+
+The capture plugin belongs in `Modules/Baballonia.PaperTrackerCapture.dll`.
+USB device discovery lives in the shared `PaperTracker.Protocol.dll`, which
+stays in the application root. Desktop enumeration must not directly reference
+types from a capture plugin: that plugin is not on the host's default load path.
+`PaperModuleLayoutTests` recreates this layout, enumerates before loading the
+plugin, and then checks that both USB and UDP capture factories load from
+`Modules/`. It does not require connected hardware.
+
 Sources: locally available official 7.4.0 client and `~/paper/REPORT.md`
 (command leads), followed by direct USB experiments against the three devices.
 Official distribution: <https://www.papertracker.top/downloads>.

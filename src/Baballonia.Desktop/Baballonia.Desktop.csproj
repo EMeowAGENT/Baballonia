@@ -60,6 +60,8 @@
         <ProjectReference Include="..\Baballonia.SerialCameraCapture\Baballonia.SerialCameraCapture.csproj" />
         <ProjectReference Include="..\Baballonia.IPCameraCapture\Baballonia.IPCameraCapture.csproj" />
         <ProjectReference Include="..\Baballonia.PaperTrackerCapture\Baballonia.PaperTrackerCapture.csproj" />
+        <!-- Discovery is a host dependency; capture plugins are moved into Modules/. -->
+        <ProjectReference Include="..\PaperTracker.Protocol\PaperTracker.Protocol.csproj" />
         <ProjectReference Include="..\Baballonia.VFTCapture\Baballonia.VFTCapture.csproj" />
         <ProjectReference Include="..\Baballonia\Baballonia.csproj" />
     </ItemGroup>

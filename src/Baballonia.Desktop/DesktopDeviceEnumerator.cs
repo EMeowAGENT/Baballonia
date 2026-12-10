@@ -7,9 +7,9 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Baballonia.Assets;
 using Baballonia.Contracts;
-using Baballonia.PaperTrackerCapture;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
+using PaperTracker.Protocol;
 
 #if WINDOWS
 using DirectShowLib;

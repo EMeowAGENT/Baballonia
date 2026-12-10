@@ -1,4 +1,5 @@
 using System.Globalization;
+using PaperTracker.Protocol;
 
 namespace Baballonia.PaperTrackerCapture;
 

@@ -1,4 +1,4 @@
-namespace Baballonia.PaperTrackerCapture;
+namespace PaperTracker.Protocol;
 
 public sealed record PaperUsbDevice(string PortName, int Slot)
 {
